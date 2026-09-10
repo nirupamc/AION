@@ -70,6 +70,11 @@ class Settings(BaseSettings):
     env: str = "development"
     log_level: str = "INFO"
 
+    # Comma-separated browser origins allowed to call the API. Local origins
+    # remain allowed by default; production can supply the Vercel URL through
+    # FRONTEND_URL (or multiple URLs separated by commas).
+    frontend_url: str = ""
+
     database_url: str = "sqlite:///./data/aion.db"
 
     spotify_client_id: str = ""
@@ -169,6 +174,16 @@ class Settings(BaseSettings):
     @property
     def spotify_scope_list(self) -> List[str]:
         return [s for s in self.spotify_scopes.split(" ") if s]
+
+    @property
+    def cors_origins(self) -> List[str]:
+        """Return safe local defaults plus configured frontend origins."""
+        origins = ["http://localhost:3000", "http://127.0.0.1:3000"]
+        for origin in self.frontend_url.split(","):
+            origin = origin.strip().rstrip("/")
+            if origin and origin not in origins:
+                origins.append(origin)
+        return origins
 
     @property
     def db_path(self) -> Path:
