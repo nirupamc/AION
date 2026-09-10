@@ -38,6 +38,9 @@ import {
   type SavedFlowSummary,
   type SavedFlowDetail,
   type SpotifyExportResult,
+  createManualPlaylist,
+  fetchManualPlaylists,
+  addTracksToManualPlaylist,
 } from "./lib/api";
 import { colors } from "./lib/tokens";
 import { SectionLabel, EmptyState } from "./lib/components";
@@ -46,6 +49,8 @@ import { TrackInspector } from "./components/TrackInspector";
 import { DNAView } from "./components/DNAView";
 import { SmartFlowView } from "./components/SmartFlowView";
 import { BestNextTrack } from "./components/BestNextTrack";
+import { ManualPlaylistsView } from "./components/ManualPlaylistsView";
+import { PreAuthExperience } from "./components/PreAuthExperience";
 
 const SORT_OPTIONS: Array<{ value: SortKey; label: string }> = [
   { value: "saved_desc", label: "Recently saved" },
@@ -60,7 +65,8 @@ const SORT_OPTIONS: Array<{ value: SortKey; label: string }> = [
   { value: "duration_desc", label: "Longest" },
 ];
 
-type View = "crate" | "dna" | "flow";
+type View = "crate" | "dna" | "flow" | "playlists";
+type AuthState = "loading" | "connected" | "unauthenticated" | "error";
 
 export default function Page() {
   // Core data
@@ -69,12 +75,22 @@ export default function Page() {
   const [data, setData] = useState<TracksResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [authState, setAuthState] = useState<AuthState>("loading");
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [forcePreview, setForcePreview] = useState(false);
 
   // Inspector
   const [selected, setSelected] = useState<TrackItem | null>(null);
   const [detail, setDetail] = useState<TrackDetailResponse | null>(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState<string | null>(null);
+
+  // Manual playlist selection lives at page level so it survives filters and pagination.
+  const [playlistSelection, setPlaylistSelection] = useState<TrackItem[]>([]);
+  const [playlistRefreshKey, setPlaylistRefreshKey] = useState(0);
+  const [playlistMessage, setPlaylistMessage] = useState<string | null>(null);
 
   // Query state
   const [page, setPage] = useState(1);
@@ -128,17 +144,31 @@ export default function Page() {
   const [exportError, setExportError] = useState<string | null>(null);
 
   const spotifyAcct = status?.connected_accounts.find((a) => a.provider === "spotify");
+  const total = data?.total ?? 0;
+  const totalPages = data?.total_pages ?? 0;
+  const items = useMemo(() => data?.items ?? [], [data]);
   const providers = useMemo(() => summary?.providers.map((p) => p.provider) ?? [], [summary]);
   const hasActiveFilters = !!(bpmMin || bpmMax || musicalKey || camelot || mood || vibe);
+  const playlistSelectionIds = useMemo(() => new Set(playlistSelection.map((t) => t.track_id)), [playlistSelection]);
+  const playlistSelectionOrder = useMemo(() => new Map(playlistSelection.map((t, i) => [t.track_id, i + 1])), [playlistSelection]);
+  const visibleSelectedCount = useMemo(() => items.filter((t) => playlistSelectionIds.has(t.track_id)).length, [items, playlistSelectionIds]);
 
   // ─── DATA LOADING ───
 
   const loadStatus = useCallback(async () => {
+    setAuthError(null);
     try {
-      const [s, sum] = await Promise.all([fetchStatus(), fetchSummary()]);
+      const s = await fetchStatus();
       setStatus(s);
-      setSummary(sum);
-    } catch { /* non-fatal */ }
+      setAuthState(s.connected_accounts.some((account) => account.provider === "spotify") ? "connected" : "unauthenticated");
+    } catch (e) {
+      setStatus(null);
+      setAuthState("error");
+      setAuthError(e instanceof Error ? e.message : "Unable to reach the AION backend");
+      return;
+    }
+    try { setSummary(await fetchSummary()); }
+    catch { setSummary(null); }
   }, []);
 
   const loadTracks = useCallback(async () => {
@@ -201,9 +231,17 @@ export default function Page() {
 
   // ─── EFFECTS ───
 
-  useEffect(() => { void loadStatus(); void loadTracks(); }, [loadStatus, loadTracks]);
+  useEffect(() => { void loadStatus(); }, [loadStatus]);
+  useEffect(() => { if (authState === "connected") void loadTracks(); }, [authState, loadTracks]);
   useEffect(() => { if (view === "dna") void loadAnalytics(); }, [view, loadAnalytics]);
   useEffect(() => { if (view === "flow") void loadSavedFlows(); }, [view, loadSavedFlows]);
+
+  useEffect(() => {
+    if (process.env.NODE_ENV === "development") {
+      const params = new URLSearchParams(window.location.search);
+      setForcePreview(params.get("preview") === "preauth");
+    }
+  }, []);
 
   useEffect(() => {
     if (!selected) { setDetail(null); return; }
@@ -345,12 +383,25 @@ export default function Page() {
     }
   };
 
-  const total = data?.total ?? 0;
-  const totalPages = data?.total_pages ?? 0;
-  const items = data?.items ?? [];
   const connectedLabel = spotifyAcct
     ? spotifyAcct.display_name || spotifyAcct.provider_user_id
     : null;
+
+  const handleConnectSpotify = async () => {
+    if (connecting) return;
+    setConnecting(true);
+    setConnectError(null);
+    try {
+      const response = await fetch("/api/auth/spotify/login");
+      if (!response.ok) throw new Error(`Spotify connection failed: ${response.status}`);
+      const body = await response.json();
+      if (!body.authorization_url) throw new Error("Spotify authorization URL was not returned");
+      window.location.assign(body.authorization_url);
+    } catch (e) {
+      setConnecting(false);
+      setConnectError(e instanceof Error ? e.message : "Unable to start Spotify connection");
+    }
+  };
 
   // ─── RENDER ───
 
@@ -371,6 +422,7 @@ export default function Page() {
                 { id: "crate" as View, label: "CRATE" },
                 { id: "dna" as View, label: "DNA" },
                 { id: "flow" as View, label: "FLOW" },
+                { id: "playlists" as View, label: "PLAYLISTS" },
               ]).map((item) => (
                 <button
                   key={item.id}
@@ -392,11 +444,15 @@ export default function Page() {
 
           {/* Connection status */}
           <div className="flex items-center gap-3">
-            {connectedLabel ? (
+            {authState === "connected" && connectedLabel ? (
               <span className="text-[11px] text-aion-text-muted">
                 <span className="inline-block h-1.5 w-1.5 rounded-full bg-aion-success mr-1.5" />
                 {connectedLabel}
               </span>
+            ) : authState === "error" ? (
+              <span className="text-[11px] text-aion-error">Backend unavailable</span>
+            ) : authState === "loading" ? (
+              <span className="text-[11px] text-aion-text-faint">Checking connection…</span>
             ) : (
               <span className="text-[11px] text-aion-text-faint">Not connected</span>
             )}
@@ -404,7 +460,33 @@ export default function Page() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-6 py-6">
+      {forcePreview ? (
+        <main className="w-full">
+          <PreAuthExperience
+            connecting={false}
+            connectError={null}
+            onConnect={() => void handleConnectSpotify()}
+          />
+        </main>
+      ) : (
+        <>
+          <main className={authState === "unauthenticated" ? "w-full" : "mx-auto max-w-7xl px-6 py-6"}>
+            {authState === "loading" && (
+          <div className="flex min-h-[60vh] items-center justify-center font-technical text-[11px] uppercase tracking-[0.16em] text-aion-text-faint">Checking connection…</div>
+        )}
+        {authState === "error" && (
+          <section className="flex min-h-[60vh] items-center justify-center" aria-labelledby="backend-error-title">
+            <div className="max-w-md rounded-lg border border-aion-error/20 bg-aion-error/5 p-5">
+              <h2 id="backend-error-title" className="font-display text-lg text-aion-text">AION backend unavailable</h2>
+              <p role="alert" className="mt-2 text-sm text-aion-text-muted">{authError || "The connection status could not be loaded."}</p>
+              <button onClick={() => { setAuthState("loading"); void loadStatus(); }} className="aion-focus mt-4 rounded border border-aion-error/30 px-3 py-1.5 font-technical text-[11px] text-aion-text-secondary">RETRY</button>
+            </div>
+          </section>
+        )}
+        {authState === "unauthenticated" && (
+          <PreAuthExperience connecting={connecting} connectError={connectError} onConnect={() => void handleConnectSpotify()} />
+        )}
+        {authState === "connected" && <>
         {/* ─── CONNECTION BAR ─── */}
         <div className="mb-6 flex flex-wrap items-center gap-3 aion-surface px-4 py-3">
           {!spotifyAcct ? (
@@ -563,9 +645,16 @@ export default function Page() {
             pageSize={pageSize}
             loading={loading}
             onSelectTrack={(t) => setSelected(t)}
+            selectedTrackIds={playlistSelectionIds}
+            selectedTrackOrder={playlistSelectionOrder}
+            onToggleTrack={(track) => setPlaylistSelection((current) => current.some((t) => t.track_id === track.track_id) ? current.filter((t) => t.track_id !== track.track_id) : [...current, track])}
             onPageChange={setPage}
             onPageSizeChange={(v) => changeFilter(setPageSize, v)}
           />
+        )}
+
+        {view === "playlists" && (
+          <ManualPlaylistsView refreshKey={playlistRefreshKey} />
         )}
 
         {/* ─── DNA VIEW ─── */}
@@ -883,7 +972,25 @@ export default function Page() {
             )}
           </div>
         )}
+        </>}
       </main>
+
+      {authState === "connected" && playlistSelection.length > 0 && (
+        <div className="fixed bottom-4 left-1/2 z-30 w-[min(94vw,760px)] -translate-x-1/2 rounded-lg border border-aion-moss/30 bg-aion-bg/95 px-4 py-3 shadow-2xl backdrop-blur-md">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="font-mono text-[11px] text-aion-moss-bright">
+              {playlistSelection.length} SELECTED
+              {playlistSelection.length > visibleSelectedCount && <span className="ml-2 text-aion-text-faint">({playlistSelection.length - visibleSelectedCount} outside current page/filter)</span>}
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button onClick={async () => { const name=window.prompt("Playlist name"); if (!name?.trim()) return; const description=window.prompt("Description (optional)") ?? ""; try { await createManualPlaylist(name,description,playlistSelection.map(t=>t.track_id)); setPlaylistSelection([]); setPlaylistRefreshKey(k=>k+1); setView("playlists"); setPlaylistMessage("Playlist created"); } catch(e) { setPlaylistMessage(e instanceof Error ? e.message : "Create failed"); } }} className="rounded bg-aion-moss/20 px-3 py-1.5 text-[11px] font-medium text-aion-moss-bright">CREATE PLAYLIST</button>
+              <button onClick={async () => { try { const drafts=(await fetchManualPlaylists()).playlists; if (!drafts.length) { setPlaylistMessage("No existing playlist drafts"); return; } const choice=window.prompt(`Playlist ID:\n${drafts.map(p=>`${p.id}: ${p.name}`).join("\n")}`); if (!choice) return; const id=Number(choice); const result=await addTracksToManualPlaylist(id,playlistSelection.map(t=>t.track_id)); setPlaylistMessage(`Added ${result.added}; skipped duplicates ${result.skipped_duplicates}`); setPlaylistSelection([]); setPlaylistRefreshKey(k=>k+1); } catch(e) { setPlaylistMessage(e instanceof Error ? e.message : "Add failed"); } }} className="rounded border border-aion-border px-3 py-1.5 text-[11px] text-aion-text-secondary">ADD TO PLAYLIST</button>
+              <button onClick={() => { setPlaylistSelection([]); setPlaylistMessage(null); }} className="rounded border border-aion-border px-3 py-1.5 text-[11px] text-aion-text-muted">CLEAR</button>
+            </div>
+          </div>
+          {playlistMessage && <p className="mt-2 text-[10px] text-aion-text-muted">{playlistMessage}</p>}
+        </div>
+      )}
 
       {/* ─── TRACK INSPECTOR ─── */}
       {selected && (
@@ -911,6 +1018,8 @@ export default function Page() {
             />
           </div>
         </div>
+      )}
+        </>
       )}
     </div>
   );

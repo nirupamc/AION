@@ -529,3 +529,76 @@ export function downloadText(flowId: number): void {
 export function downloadCsv(flowId: number): void {
   window.open(`/api/flows/${flowId}/export/csv`, "_blank");
 }
+
+// ─── Manual playlist drafts ───
+
+export interface ManualPlaylistTrack {
+  id: number;
+  position: number;
+  track: any;
+}
+export interface ManualPlaylistExport {
+  id: number;
+  provider: string;
+  external_playlist_id: string | null;
+  external_playlist_url: string | null;
+  exported_track_count: number;
+  skipped_track_count: number;
+  skipped_tracks: any[];
+  status: string;
+  error_summary: string | null;
+  created_at: string | null;
+}
+export interface ManualPlaylistSummary {
+  id: number;
+  name: string;
+  description: string | null;
+  created_at: string | null;
+  updated_at: string | null;
+  track_count: number;
+  status: string;
+}
+export interface ManualPlaylistDetail extends ManualPlaylistSummary {
+  tracks: ManualPlaylistTrack[];
+  exports: ManualPlaylistExport[];
+}
+
+async function playlistJson<T>(url: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(url, init);
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.detail || `Playlist request failed: ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
+export async function fetchManualPlaylists(): Promise<{ playlists: ManualPlaylistSummary[]; count: number }> {
+  return playlistJson("/api/playlists/manual");
+}
+export async function createManualPlaylist(name: string, description: string, trackIds: number[]): Promise<{ playlist: ManualPlaylistDetail }> {
+  return playlistJson("/api/playlists/manual", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, description: description || null, track_ids: trackIds }) });
+}
+export async function fetchManualPlaylist(id: number): Promise<ManualPlaylistDetail> {
+  return playlistJson(`/api/playlists/manual/${id}`);
+}
+export async function updateManualPlaylist(id: number, name: string, description: string): Promise<ManualPlaylistSummary> {
+  return playlistJson(`/api/playlists/manual/${id}`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, description: description || null }) });
+}
+export async function deleteManualPlaylist(id: number): Promise<void> {
+  await playlistJson(`/api/playlists/manual/${id}`, { method: "DELETE" });
+}
+export async function addTracksToManualPlaylist(id: number, trackIds: number[]): Promise<{ added: number; skipped_duplicates: number; playlist: ManualPlaylistDetail }> {
+  return playlistJson(`/api/playlists/manual/${id}/tracks`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ track_ids: trackIds }) });
+}
+export async function removeTrackFromManualPlaylist(id: number, trackId: number): Promise<ManualPlaylistDetail> {
+  return playlistJson(`/api/playlists/manual/${id}/tracks/${trackId}`, { method: "DELETE" });
+}
+export async function reorderManualPlaylist(id: number, trackIds: number[]): Promise<ManualPlaylistDetail> {
+  return playlistJson(`/api/playlists/manual/${id}/order`, { method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ track_ids: trackIds }) });
+}
+export async function exportManualPlaylistSpotify(id: number, playlistName: string, description: string, publicPlaylist = false): Promise<SpotifyExportResult> {
+  return playlistJson(`/api/playlists/manual/${id}/export/spotify`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ playlist_name: playlistName, description, public: publicPlaylist }) });
+}
+export function downloadManualPlaylist(id: number, format: "text" | "csv" | "json"): void {
+  window.open(`/api/playlists/manual/${id}/export/${format}`, "_blank");
+}

@@ -8,10 +8,12 @@ import time
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import RedirectResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.auth import state_store
+from app.core.config import settings
 from app.db import get_db
 from app.models import (
     MusicAccount,
@@ -38,12 +40,14 @@ from app.tracks import (
 )
 from app.api import library as library_routes
 from app.api import flows as flows_routes
+from app.api import playlists as playlists_routes
 
 log = logging.getLogger(__name__)
 
 router = APIRouter()
 router.include_router(library_routes.library_router)
 router.include_router(flows_routes.flows_router)
+router.include_router(playlists_routes.playlists_router)
 
 
 @router.post("/smart-flow")
@@ -96,7 +100,7 @@ async def spotify_callback(
     code: str = Query(...),
     state: str = Query(...),
     db: Session = Depends(get_db),
-) -> dict[str, Any]:
+):
     verifier = state_store.pop(state)
     if not verifier:
         raise HTTPException(400, "invalid or expired state")
@@ -135,6 +139,11 @@ async def spotify_callback(
         expires_in=expires_in,
     )
     db.commit()
+    # Production returns directly to the configured frontend. Preserve the
+    # existing JSON response when FRONTEND_URL is unset for local/API use.
+    frontend_url = settings.frontend_url.split(",", 1)[0].strip().rstrip("/")
+    if frontend_url:
+        return RedirectResponse(url=frontend_url, status_code=303)
     return {
         "provider": user.provider,
         "provider_user_id": user.provider_user_id,

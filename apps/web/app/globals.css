@@ -187,3 +187,82 @@ body {
   pointer-events: none;
   z-index: 0;
 }
+
+/* ─── Pre-auth ASCII field ─── */
+.aion-preauth {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  min-height: calc(100vh - 3.25rem);
+  min-height: calc(100svh - 3.25rem);
+  align-items: center;
+  overflow: hidden;
+  background: var(--aion-bg);
+}
+.aion-preauth-copy {
+  position: relative;
+  z-index: 10;
+  width: 100%;
+  max-width: 80rem;
+  margin-inline: auto;
+  padding: clamp(4rem, 10vh, 7rem) 1.5rem;
+}
+.aion-preauth-visual {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+.aion-preauth-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background:
+    linear-gradient(90deg, rgba(8,10,9,.92) 0%, rgba(8,10,9,.72) 38%, rgba(8,10,9,.3) 72%, rgba(8,10,9,.48) 100%),
+    radial-gradient(ellipse at center, transparent 30%, rgba(8,10,9,.6) 100%);
+}
+.aion-ascii-field {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  contain: content;
+  opacity: 0.68;
+  transition: opacity 240ms ease, filter 240ms ease;
+}
+.aion-ascii-field.is-active { opacity: 0.86; }
+.aion-ascii-field.is-connecting { opacity: 0.94; filter: saturate(1.08) brightness(1.06); }
+.aion-ascii-text {
+  margin: 0;
+  width: max-content;
+  min-width: 100%;
+  font-family: 'JetBrains Mono', 'SF Mono', 'Fira Code', monospace;
+  font-size: clamp(8px, .67vw, 11px);
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: .03em;
+  white-space: pre;
+  user-select: none;
+  color: transparent;
+  background:
+    radial-gradient(circle at 66% 28%, rgba(187,168,90,.7) 0%, rgba(187,168,90,0) 15%),
+    radial-gradient(circle at 42% 72%, rgba(106,170,187,.58) 0%, rgba(106,170,187,0) 22%),
+    linear-gradient(138deg, rgba(90,122,90,.22), rgba(154,187,106,.8) 46%, rgba(74,122,138,.42) 82%);
+  background-attachment: local;
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
+@media (max-width: 680px) {
+  .aion-preauth { min-height: calc(100vh - 3.25rem); min-height: calc(100svh - 3.25rem); }
+  .aion-preauth-copy { padding-block: 4rem; }
+  .aion-preauth-overlay {
+    background:
+      linear-gradient(90deg, rgba(8,10,9,.88) 0%, rgba(8,10,9,.58) 100%),
+      radial-gradient(ellipse at center, transparent 20%, rgba(8,10,9,.62) 100%);
+  }
+  .aion-ascii-text { font-size: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .aion-ascii-field { transition: none; }
+}

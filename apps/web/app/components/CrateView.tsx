@@ -25,6 +25,9 @@ interface CrateViewProps {
   pageSize: number;
   loading: boolean;
   onSelectTrack: (track: TrackItem) => void;
+  selectedTrackIds: Set<number>;
+  selectedTrackOrder: Map<number, number>;
+  onToggleTrack: (track: TrackItem) => void;
   onPageChange: (page: number) => void;
   onPageSizeChange: (size: number) => void;
 }
@@ -37,6 +40,9 @@ export function CrateView({
   pageSize,
   loading,
   onSelectTrack,
+  selectedTrackIds,
+  selectedTrackOrder,
+  onToggleTrack,
   onPageChange,
   onPageSizeChange,
 }: CrateViewProps) {
@@ -47,7 +53,7 @@ export function CrateView({
       {/* ─── TABLE ─── */}
       <div className="relative overflow-hidden rounded-lg">
         {/* Header */}
-        <div className="grid grid-cols-[2.5rem_1fr_1fr_3rem_3.5rem_3rem_3rem_3rem_4.5rem_4.5rem_2.5rem_3.5rem] gap-x-2 border-b border-aion-border-strong bg-aion-raised/50 px-3 py-2">
+        <div className="grid grid-cols-[5rem_1fr_1fr_3rem_3.5rem_3rem_3rem_3rem_4.5rem_4.5rem_2.5rem_3.5rem] gap-x-2 border-b border-aion-border-strong bg-aion-raised/50 px-3 py-2">
           <div />
           <div className="text-[10px] uppercase tracking-wider text-aion-text-faint">Track</div>
           <div className="text-[10px] uppercase tracking-wider text-aion-text-faint">Album</div>
@@ -74,12 +80,23 @@ export function CrateView({
 
             return (
               <li key={`${t.provider}:${t.provider_track_id}`}>
-                <button
+                <div
+                  role="button"
+                  tabIndex={0}
                   onClick={() => onSelectTrack(t)}
-                  className="group grid w-full grid-cols-[2.5rem_1fr_1fr_3rem_3.5rem_3rem_3rem_3rem_4.5rem_4.5rem_2.5rem_3.5rem] items-center gap-x-2 border-b border-aion-border-subtle px-3 py-2 text-left transition-colors hover:bg-aion-elevated/40"
+                  onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") onSelectTrack(t); }}
+                  className={`group grid w-full grid-cols-[5rem_1fr_1fr_3rem_3.5rem_3rem_3rem_3rem_4.5rem_4.5rem_2.5rem_3.5rem] items-center gap-x-2 border-b px-3 py-2 text-left transition-colors hover:bg-aion-elevated/40 ${selectedTrackIds.has(t.track_id) ? "border-aion-moss/20 bg-aion-moss/5" : "border-aion-border-subtle"}`}
                 >
                   {/* Artwork */}
-                  <TrackArtwork track={t} />
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-label={selectedTrackIds.has(t.track_id) ? `Remove ${t.title} from selection` : `Select ${t.title}`}
+                      onClick={(e) => { e.stopPropagation(); onToggleTrack(t); }}
+                      className={`flex h-[28px] w-[28px] items-center justify-center rounded-full border text-[8px] font-mono transition-colors ${selectedTrackIds.has(t.track_id) ? "border-aion-moss bg-aion-moss/20 text-aion-moss-bright" : "border-aion-border-strong text-transparent hover:border-aion-moss/60"}`}
+                    >{selectedTrackIds.has(t.track_id) ? String(selectedTrackOrder.get(t.track_id)).padStart(2,"0") : "+"}</button>
+                    <TrackArtwork track={t} />
+                  </div>
 
                   {/* Track / Artist */}
                   <div className="min-w-0">
@@ -138,7 +155,7 @@ export function CrateView({
                   <p className="text-right text-[9px] font-mono uppercase text-aion-text-faint">
                     {musicalSourceLabel(primary?.source ?? t.provider)}
                   </p>
-                </button>
+                </div>
               </li>
             );
           })}
@@ -187,7 +204,7 @@ function TrackArtwork({ track }: { track: TrackItem }) {
   const url = track.artwork_url;
   if (!url || failed) {
     return (
-      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded bg-aion-raised text-[10px] font-mono text-aion-text-faint border border-aion-border-subtle">
+      <div className="flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded bg-aion-raised text-[10px] font-mono text-aion-text-faint border border-aion-border-subtle">
         {track.title.slice(0, 1).toUpperCase() || "?"}
       </div>
     );
@@ -199,7 +216,7 @@ function TrackArtwork({ track }: { track: TrackItem }) {
       alt=""
       loading="lazy"
       onError={() => setFailed(true)}
-      className="h-8 w-8 shrink-0 rounded object-cover bg-aion-raised"
+      className="h-[36px] w-[36px] shrink-0 rounded object-cover bg-aion-raised"
     />
   );
 }

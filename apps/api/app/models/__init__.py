@@ -446,3 +446,61 @@ class FlowExport(TimestampMixin, Base):
     error_summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     flow: Mapped[SavedFlow] = relationship(back_populates="exports")
+
+
+class PlaylistDraft(TimestampMixin, Base):
+    """A manually curated playlist draft, independent of Smart Flow."""
+
+    __tablename__ = "playlist_drafts"
+    __table_args__ = (Index("ix_playlist_drafts_created", "created_at"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(255), nullable=False)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="draft")
+
+    tracks: Mapped[list["PlaylistDraftTrack"]] = relationship(
+        back_populates="draft", cascade="all, delete-orphan", order_by="PlaylistDraftTrack.position"
+    )
+    exports: Mapped[list["PlaylistDraftExport"]] = relationship(
+        back_populates="draft", cascade="all, delete-orphan"
+    )
+
+
+class PlaylistDraftTrack(TimestampMixin, Base):
+    """One canonical track in a manual draft; positions are contiguous."""
+
+    __tablename__ = "playlist_draft_tracks"
+    __table_args__ = (
+        UniqueConstraint("draft_id", "position", name="uq_playlist_draft_position"),
+        UniqueConstraint("draft_id", "track_id", name="uq_playlist_draft_track"),
+        Index("ix_playlist_draft_tracks_draft", "draft_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    draft_id: Mapped[int] = mapped_column(ForeignKey("playlist_drafts.id", ondelete="CASCADE"), nullable=False)
+    track_id: Mapped[int] = mapped_column(ForeignKey("tracks.id", ondelete="CASCADE"), nullable=False)
+    position: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    draft: Mapped[PlaylistDraft] = relationship(back_populates="tracks")
+    track: Mapped[Track] = relationship()
+
+
+class PlaylistDraftExport(TimestampMixin, Base):
+    """Audit record for manual draft exports."""
+
+    __tablename__ = "playlist_draft_exports"
+    __table_args__ = (Index("ix_playlist_draft_exports_draft", "draft_id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    draft_id: Mapped[int] = mapped_column(ForeignKey("playlist_drafts.id", ondelete="CASCADE"), nullable=False)
+    provider: Mapped[str] = mapped_column(String(64), nullable=False)
+    external_playlist_id: Mapped[Optional[str]] = mapped_column(String(128), nullable=True)
+    external_playlist_url: Mapped[Optional[str]] = mapped_column(String(512), nullable=True)
+    exported_track_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped_track_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    skipped_tracks_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="success")
+    error_summary: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    draft: Mapped[PlaylistDraft] = relationship(back_populates="exports")

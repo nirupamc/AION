@@ -2,259 +2,188 @@
 
 **A browser-based music intelligence and DJ workflow system.**
 
-AION imports a music library, enriches tracks with musical metadata, derives higher-level musical character, analyzes the library visually, scores DJ transitions, recommends the next track, and generates optimized multi-track DJ flows.
+AION turns a large music library into an explainable workspace for visual analysis, transition decisions, set sequencing, and manual playlist building. It imports provider metadata, resolves tracks into a canonical library, derives musical intelligence, and keeps every recommendation traceable to its underlying data.
 
-It started as a way to answer basic DJ questions about a Spotify library — what is 140 BPM, what is harmonically compatible, what feels dark or hypnotic, what should come next. That playlist-sorting idea turned into a provider-independent musical intelligence platform.
+The project began with practical questions about a Spotify library: What BPM and key is this track? What feels dark, hypnotic, driving, or calm? What should play next? Can those decisions form a coherent set? AION grew from those questions into a provider-independent music intelligence system.
 
----
+## Home / Entry
 
-![AION Crate](gitimgs/crate.png)
+![AION Home](gitimgs/home%20page.png)
 
----
-
-## What AION Does
-
-```
-Spotify / Music Provider
-        ↓
-Canonical Track Model (ISRC, deduplication)
-        ↓
-Metadata Enrichment (BPM, key, energy, danceability, ...)
-        ↓
-Music Theory (Camelot mapping, harmonic compatibility)
-        ↓
-Mood / Vibe Inference (euphoric, dark, hypnotic, driving, ...)
-        ↓
-Library DNA (analytics, distributions, coverage)
-        ↓
-Transition Intelligence (deterministic 0–100 scoring)
-        ↓
-Best Next Track (ranked recommendations)
-        ↓
-Smart Flow (beam-search multi-track DJ set optimization)
-        ↓
-Saved Flows + Export (TXT, CSV, JSON, Spotify)
-```
-
-AION distinguishes between **raw provider data** (what Spotify or Soundcharts give you) and **AION-derived intelligence** (what the system calculates from that data). This distinction matters: AION is not relabeling provider metadata. It is computing new signals — Camelot keys, mood profiles, transition scores, energy curves — from real audio features, with full provenance.
-
----
+Before authentication, AION presents a focused entry experience instead of empty library controls. The dark, full-screen ASCII field sits behind a concise introduction and a single **Connect Spotify** action, establishing the product before any music is imported.
 
 ## Crate
 
 ![AION Crate](gitimgs/crate.png)
 
-The Crate is the library explorer. It shows every imported track with its musical metadata — BPM, key, energy, mood, vibe — and lets you search, filter, and sort across the full library.
+Crate is the working library. Imported Spotify tracks can be searched, filtered, sorted, inspected, and selected across thousands of canonical recordings.
 
-Each track has a detail panel showing enrichment provenance: where the data came from, what version of the analysis was used, and what confidence exists. Nothing is hidden behind a black box.
-
-Key capabilities:
-- Search by title, artist, album
-- Filter by BPM range, key, energy, mood, vibe
-- Sort by any musical attribute
-- Pagination across thousands of tracks
-- Track inspector with full metadata and enrichment history
-
----
+- BPM, musical key, Camelot code, energy, mood, and vibe
+- Search and compound filtering across the imported library
+- Source provenance, confidence, and analysis history in the track inspector
+- Manual multi-select for playlist-building workflows
+- Selections that survive pagination and filter changes
 
 ## Library DNA
 
 ![AION Library DNA](gitimgs/dna.png)
 
-Library DNA gives you a visual overview of your collection as a musical system. It answers questions like: what is the BPM distribution of my library? Where are my harmonic clusters? What moods dominate? How much of my library is actually enriched?
+Library DNA shows the collection as a musical system rather than a flat list:
 
-Visualizations include:
-- **Camelot wheel** — harmonic distribution across all 24 keys
-- **BPM distribution** — tempo histogram with range controls
-- **Energy distribution** — energy profile across the library
-- **Mood distribution** — breakdown of inferred mood categories
-- **Vibe distribution** — breakdown of inferred vibe categories
-- **BPM × Energy constellation** — scatter plot revealing tempo-energy clusters
+- BPM and energy distributions
+- Camelot wheel and harmonic distribution
+- Mood and vibe distributions
+- BPM × energy map
+- Set-role analysis
+- Explicit analyzed-versus-total coverage
 
-All visualizations respect enrichment coverage honestly. If only a subset of tracks has BPM data, the charts say so.
-
----
+Every visualization reflects the data that is actually available. Tracks without enrichment are reported as missing coverage rather than silently estimated.
 
 ## Transition Intelligence
 
-AION scores how well any two tracks work together as a DJ transition. The scoring is deterministic, explainable, and weighted:
+**Best Next Track** ranks candidate tracks against the current selection using a deterministic, explainable transition score.
 
 | Component | Weight |
-|-----------|--------|
-| Harmonic compatibility | 30% |
-| BPM compatibility | 25% |
-| Energy compatibility | 20% |
-| Vibe similarity | 10% |
-| Mood similarity | 10% |
-| Set-role compatibility | 5% |
+| --- | ---: |
+| Harmonic | 30% |
+| Tempo | 25% |
+| Energy | 20% |
+| Vibe | 10% |
+| Mood | 10% |
+| Set role | 5% |
 
-Each transition result includes:
-- **Total score** (0–100)
-- **Component breakdown** — exactly how much each factor contributed
-- **Reasons** — human-readable explanations (e.g., "same Camelot key", "BPM within ±3")
-- **Warnings** — potential issues (e.g., large energy drop, mood mismatch)
-
-Energy intents let you steer transitions: **maintain**, **build**, or **drop** energy.
-
-**Best Next Track** takes a current track and ranks all suitable next tracks from the library, ordered by transition score.
-
----
+The result is a compatibility score—not a probability. AION exposes the component breakdown, recommendation reasons, warnings, and any missing inputs so the ranking can be evaluated instead of merely trusted. Energy intent can steer recommendations toward `maintain`, `build`, or `drop` behavior.
 
 ## Smart Flow
 
 ![AION Smart Flow](gitimgs/flow.png)
 
-Smart Flow generates optimized multi-track DJ sets using beam-search sequencing. Given a starting track and a target length, it finds the sequence that maximizes transition quality while following an energy shape.
+Smart Flow extends pairwise recommendations into deterministic multi-track sequencing. A beam-search optimizer with a beam width of 20 explores candidate sets while balancing overall quality, the weakest transition, and the requested energy profile.
 
-**Energy shapes:**
-- `maintain` — steady energy throughout
-- `build` — gradual energy increase
-- `drop` — energy decrease
-- `wave` — oscillating energy
-- `peak_middle` — energy peaks in the middle
-- `peak_end` — energy peaks at the end
+Available profiles are `maintain`, `build`, `drop`, `wave`, `peak_middle`, and `peak_end`.
 
-**Optimization objective:**
-```
+```text
 0.5 × average transition score
-+ 0.3 × minimum transition score (weakest link)
-+ 0.2 × energy-shape fit
++ 0.3 × minimum transition score
++ 0.2 × energy-shape score
 ```
 
-**Constraints:**
-- Start track
-- Track count
-- BPM range
-- Camelot range
-- Mood / vibe filters
-- Set-role filters
-- Minimum transition score
-- Artist repetition control
+The weakest-link term prevents a sequence with one poor transition from appearing strong only because its average is high. Outputs retain per-transition explanations and the resulting energy curve.
 
-The output includes the full sequence, per-transition explanations, the energy curve, and the weakest link — so you know exactly where the set might need manual adjustment.
+## Manual Playlist Builder
 
----
+The manual workflow complements algorithmic sequencing:
+
+```text
+select arbitrary tracks
+→ create a playlist draft
+→ reorder and revise
+→ export as TXT, CSV, or JSON
+→ export through the Spotify integration
+```
+
+Selection survives pagination and filter changes, duplicate canonical tracks are prevented, and exact playlist order is preserved when tracks are added, removed, reordered, or exported. The Spotify export infrastructure exists, but live playlist creation still requires final production verification.
 
 ## How the Intelligence Works
 
-AION does not just pass through provider labels. It computes new signals:
+AION separates provider facts from the intelligence it derives from them.
 
-| Layer | What the provider gives | What AION derives |
-|-------|------------------------|-------------------|
-| Raw data | BPM = 140, Energy = 0.93, Key = G# minor | — |
-| Music theory | — | Camelot = 1A, harmonic compatibility score |
-| Character | — | Mood = dark, Vibe = hypnotic, Set role = peak |
-| Transitions | — | Compatibility = 87, reasons, warnings |
-| Sequencing | — | Optimal 10-track flow, energy curve, weakest link |
+| Provider data | AION-derived intelligence |
+| --- | --- |
+| BPM | Camelot code |
+| Key | Harmonic compatibility |
+| Energy | Mood and vibe |
+| Valence | Set role |
+| Danceability | Transition score |
+| Acousticness | Best Next Track ranking |
+| Instrumentalness | Smart Flow sequencing |
 
-Every derived value carries provenance: the source it came from, the analysis version that produced it, and the confidence level. This is not metadata decoration. It is a separate intelligence layer built on top of real audio features.
-
----
+Provider fields retain their source and confidence. Derived fields retain their analysis version and dependencies. Mood and vibe labels are deterministic heuristic estimates based on available musical features; they are useful organizational signals, not objective descriptions of a track.
 
 ## Architecture
 
-```
-┌─────────────────────────────────────────────┐
-│              Web (Next.js 14)                │
-│    React · TypeScript · Tailwind · Recharts  │
-└──────────────────────┬──────────────────────┘
-                       │ /api/*
-┌──────────────────────▼──────────────────────┐
-│            FastAPI (Python 3.11+)            │
-│   Routes · Services · Providers · Enrichment │
-└────┬──────────────┬──────────────┬──────────┘
-     │              │              │
-┌────▼────┐  ┌──────▼──────┐  ┌───▼──────────┐
-│ Spotify │  │ Soundcharts │  │  MusicBrainz  │
-│ Provider│  │  Enrichment │  │  ISRC Resolve │
-└─────────┘  └─────────────┘  └──────────────┘
-     │              │              │
-┌────▼──────────────▼──────────────▼──────────┐
-│         SQLAlchemy 2 · Alembic · SQLite      │
-│      Track · TrackAttribute · ProviderTrack  │
-└─────────────────────────────────────────────┘
-```
+| Layer | Technology |
+| --- | --- |
+| Frontend | Next.js, React, TypeScript, Tailwind CSS, Recharts |
+| Backend | FastAPI, Python, SQLAlchemy, Alembic |
+| Storage | SQLite locally; SQLite on a Modal Volume in production |
+| Deployment | Vercel frontend; Modal backend |
+| Providers | Spotify, Soundcharts, GetSongBPM, MusicBrainz |
 
-**Frontend:** Next.js 14, React 18, TypeScript, Tailwind CSS, Recharts
-
-**Backend:** FastAPI, Python 3.11+, SQLAlchemy 2, Alembic
-
-**Database:** SQLite (local development)
-
-**Providers:** Spotify (OAuth + PKCE), Soundcharts (client credentials), GetSongBPM (API key), MusicBrainz (anonymous)
-
-**Design principle:** Modular monolith with provider-independent domain models. A new provider implements the same interfaces; nothing else changes.
-
----
+AION is a modular monolith. Provider adapters feed canonical track and attribute models, while music theory, character inference, analytics, transitions, and sequencing remain independent of any single metadata provider.
 
 ## Core Domains
 
-| Domain | Description |
-|--------|-------------|
-| Track identity | Canonical recording model with ISRC, deduplication, provider mapping |
-| Enrichment | BPM, key, energy, danceability, and audio features with provenance |
-| Music theory | Camelot mapping, harmonic compatibility, enharmonic normalization |
-| Music character | Deterministic mood, vibe, and set-role inference from audio features |
-| Library analytics | DNA summaries, distributions, coverage stats, visual charts |
-| Transitions | Deterministic 0–100 scoring with explainable components |
-| Smart Flow | Beam-search DJ set optimization with energy shaping |
-| Saved flows | Persistence, CRUD, export (TXT, CSV, JSON, Spotify) |
-
----
+- **Track identity** — canonical recordings, ISRC resolution, deduplication, provider mappings
+- **Enrichment** — provider orchestration, fallback data, confidence, provenance
+- **Music theory** — key normalization, Camelot mapping, harmonic compatibility
+- **Music character** — deterministic mood, vibe, and set-role inference
+- **Library analytics** — distributions, coverage, and visual summaries
+- **Transitions** — explainable pairwise compatibility scoring
+- **Smart Flow** — constrained, energy-shaped sequence optimization
+- **Saved flows** — persistence and reusable generated sequences
+- **Manual playlists** — ordered drafts, curation, and export
 
 ## Explainability
 
-AION deliberately exposes what most systems hide:
+Explainability is part of the data model rather than a presentation layer added later. AION exposes:
 
-- **Data source** — every attribute knows where it came from
-- **Confidence** — enrichment results carry confidence scores
-- **Model version** — which analysis version produced this data
-- **Transition components** — exactly why two tracks scored the way they did
-- **Recommendation reasons** — human-readable explanations for every suggestion
-- **Missing data** — honest about what is not enriched rather than guessing
-
-This is not a feature checkbox. It is the core design philosophy. If AION cannot explain why it recommended a transition, the recommendation is not useful.
-
----
+- Provider source and attribute provenance
+- Analysis version and derived-versus-provider fields
+- Transition score component breakdowns
+- Human-readable recommendation reasons and warnings
+- Missing-component handling and honest coverage counts
+- Deterministic results for the same data and parameters
 
 ## Current Status
 
-| Area | Status |
-|------|--------|
-| Spotify Library Import | Done |
-| Canonical Track Model (ISRC, dedup) | Done |
-| MusicBrainz Identity Resolution | Done |
-| Soundcharts Enrichment | Done |
-| GetSongBPM Fallback | Done |
-| Camelot / Harmonic Analysis | Done |
-| Mood / Vibe Inference | Done |
-| Library DNA Analytics | Done |
-| Transition Intelligence | Done |
-| Best Next Track | Done |
-| Smart Flow Optimization | Done |
-| Organic-Tech Visual System | Done |
-| Saved Flows + CRUD | Done |
-| TXT / CSV / JSON Export | Done |
-| Spotify Playlist Export | Blocked — 403 on live API |
+| Feature | Status |
+| --- | --- |
+| Spotify library import | ✅ |
+| Soundcharts enrichment | ✅ |
+| GetSongBPM fallback | ✅ |
+| MusicBrainz identity resolution | ✅ |
+| Camelot / harmonic analysis | ✅ |
+| Mood / vibe inference | ✅ |
+| Library DNA | ✅ |
+| Best Next Track | ✅ |
+| Smart Flow | ✅ |
+| Manual playlist builder | ✅ local |
+| TXT / CSV / JSON export | ✅ |
+| Modal backend deployment | ✅ |
+| Vercel frontend deployment | ✅ |
+| Spotify playlist live verification | ⚠️ pending |
 
----
+## Production Architecture
+
+```text
+Vercel
+  ↓
+Modal FastAPI
+  ↓
+SQLite on Modal Volume
+  ↓
+Spotify / Soundcharts / GetSongBPM / MusicBrainz
+```
 
 ## Running Locally
 
-### Backend
+Copy the example configuration before starting either service. Add your own credentials; never commit the populated file.
 
-```bash
+```powershell
+Copy-Item .env.example .env
+```
+
+Backend:
+
+```powershell
 cd "apps/api"
-python -m venv .venv
-.venv\Scripts\Activate.ps1
-pip install -e .
-alembic upgrade head
 python -m uvicorn app.main:app --reload --port 8000
 ```
 
-### Frontend
+Frontend:
 
-```bash
+```powershell
 cd "apps/web"
 npm install
 npm run dev
@@ -262,84 +191,47 @@ npm run dev
 
 Open [http://localhost:3000](http://localhost:3000).
 
-### Configuration
+## Current Dataset
 
-```bash
-copy .env.example .env
-```
+| Metric | Current local value |
+| --- | ---: |
+| Canonical tracks | 3,186 |
+| Spotify occurrences | 3,211 |
+| Soundcharts-enriched tracks | 25 |
+| Enriched library coverage | ~0.8% |
 
-Edit `.env` with your Spotify and Soundcharts credentials. The `.env` file is gitignored and never committed.
-
----
+The intelligence pipeline works across the library, but not every track currently has complete musical metadata. Analytics and visualizations report their analyzed coverage so the enriched subset is never presented as the whole collection.
 
 ## Tests
 
-### Backend
+Latest verified local results (not rerun for this documentation update):
 
-```bash
-cd apps/api
-python -m pytest -q
-```
-
-**343 tests passing** — covering enrichment, transitions, smart flow, saved flows, API endpoints, and provider parsing.
-
-### Frontend
-
-```bash
-cd apps/web
-npm run typecheck
-npm run build
-```
-
-Both pass cleanly.
-
----
-
-## Current Dataset
-
-| Metric | Value |
-|--------|-------|
-| Canonical tracks | 3,186 |
-| Spotify occurrences | 3,211 |
-| Tracks enriched (Soundcharts) | 25 (~0.8%) |
-
-The intelligence pipeline works end-to-end. The current local dataset has a small enriched subset because enrichment is rate-limited (~1 req/sec against the Soundcharts API). Full-library enrichment is the next scaling step.
-
----
+| Suite | Result |
+| --- | --- |
+| Backend | 351 passed |
+| Frontend typecheck | PASS |
+| Frontend production build | PASS |
 
 ## Known Limitations
 
-- **Enrichment coverage** — only a small subset of the library is currently enriched with BPM/key/energy data
-- **No phrase detection** — transitions are scored on metadata, not musical phrasing
-- **No beat-grid alignment** — no quantized beat-level analysis
-- **No cue point detection** — no intro/outro/breakpoint modeling
-- **No waveform analysis** — no audio-level transition intelligence
-- **No vocal-clash detection** — no frequency-domain conflict analysis
-- **Heuristic mood/vibe** — derived from audio features, not genre-trained classifiers
-- **Spotify export** — playlist creation returns 403 Forbidden (likely a Spotify Developer Dashboard configuration issue, not a code defect)
-- **Desktop-first UI** — not optimized for mobile screens
-
-These are technical boundaries, not oversights. Each represents a clear area for future work.
-
----
+- Current full-library enrichment coverage is limited.
+- Transition intelligence operates at the metadata level.
+- Phrase detection, beat-grid alignment, cue points, and intro/outro modeling are not implemented.
+- There is no waveform-level analysis or vocal-clash detection.
+- Mood and vibe are deterministic heuristics, not objective truth.
+- Live Spotify playlist export still needs final production verification.
+- The current interface is desktop-first.
+- Orbit-style crate exploration is not implemented.
 
 ## Roadmap
 
-- Full-library Soundcharts enrichment
-- Spotify export configuration resolution
-- Deeper audio analysis (phrase, beat-grid, waveform)
-- Optional local audio analysis ( Essentia / Librosa)
-- Rekordbox / Serato interoperability
-- Improved personalized character and transition models
-
----
+- Scale enrichment across the full library
+- Add deeper local audio, phrase, and beat-grid analysis
+- Improve playlist creation and export workflows
+- Explore Rekordbox and Serato interoperability
+- Develop personalized transition models
+- Explore optional Orbit-style crate navigation
 
 ## Why I Built This
 
-I originally wanted a way to take the thousands of tracks sitting in my Spotify Liked Songs and answer basic DJ questions: what is 140 BPM, what is harmonically compatible, what feels dark or hypnotic, and what should come next? That simple playlist-sorting idea gradually turned into AION — a system that does not just sort playlists but reasons about music as a structured, composable, explainable domain.
-
----
-
-## License
-
-Not yet specified.
+I originally wanted a way to make sense of the thousands of tracks sitting in my Spotify Liked Songs. I wanted to sort them by BPM, key, mood, and vibe while learning DJing. That simple idea kept expanding: first into music enrichment, then harmonic compatibility, then transition scoring, and finally full-set optimization. AION is what came out of that.
