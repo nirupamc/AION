@@ -120,6 +120,26 @@ def database_url_for_path(db_path: Path) -> str:
     return f"sqlite:///{Path(db_path).resolve().as_posix()}"
 
 
+SQLITE_URL_PREFIX = "sqlite:///"
+
+
+def sqlite_path_from_url(database_url: str) -> Path | None:
+    """Return the file a file-based SQLite URL points at, else ``None``.
+
+    ``None`` is returned for non-SQLite URLs, in-memory databases and URLs
+    without a file component, so callers can fail closed instead of guessing.
+    """
+    if not isinstance(database_url, str):
+        return None
+    url = database_url.strip()
+    if not url.startswith(SQLITE_URL_PREFIX):
+        return None
+    file_part = url[len(SQLITE_URL_PREFIX):].split("?", 1)[0]
+    if file_part in ("", ":memory:"):
+        return None
+    return Path(file_part)
+
+
 def utc_timestamp() -> str:
     """Return a filename-safe UTC timestamp, e.g. ``20260101T010203Z``."""
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -133,6 +153,12 @@ def assert_database_target(
     ``migrations/env.py`` overrides ``sqlalchemy.url`` from application
     settings, so validating the file path alone is not enough to know which
     database Alembic will upgrade.
+
+    The configured URL is compared by canonical filesystem path rather than as
+    a string: inside a Modal container ``/data`` is a mount alias, so
+    ``Path("/data/aion.db").resolve()`` yields an internal volume path while
+    the Secret still holds ``sqlite:////data/aion.db``. Both name the same
+    file, and a string comparison would reject a correct configuration.
     """
     resolved = Path(db_path).resolve()
     expected = Path(expected_path).resolve()
@@ -142,12 +168,12 @@ def assert_database_target(
             f"(expected {expected})"
         )
     expected_url = database_url_for_path(expected)
-    if database_url != expected_url:
+    configured = sqlite_path_from_url(database_url)
+    if configured is None or configured.resolve() != expected:
         raise RuntimeError(
             "Refusing to migrate: configured DATABASE_URL does not target the "
             f"expected database file ({expected_url}); got {database_url!r}. "
-            "The aion-production Secret must set "
-            "DATABASE_URL=sqlite:////data/aion.db."
+            f"DATABASE_URL must be a file-based sqlite URL for {expected}."
         )
 
 

@@ -156,6 +156,89 @@ def test_assert_database_target_accepts_matching_path_and_url(modal_app, tmp_pat
     )
 
 
+def test_assert_database_target_accepts_mount_alias_url(modal_app, tmp_path):
+    """Regression: ``/data/aion.db`` versus its resolved volume path.
+
+    Inside a Modal container ``/data`` is a mount alias, so ``Path.resolve()``
+    yields an internal volume path while the Secret still holds
+    ``sqlite:////data/aion.db``. Both name the same file, so a canonical-path
+    comparison must accept the configured URL even though the strings differ.
+    """
+    volume_root = tmp_path / "volumes" / "vo-test"
+    volume_root.mkdir(parents=True)
+    (volume_root / "aion.db").write_bytes(b"")
+    alias = tmp_path / "data"
+    try:
+        alias.symlink_to(volume_root, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("directory symlinks are unavailable on this platform")
+
+    mounted = alias / "aion.db"
+    configured_url = f"sqlite:///{mounted.as_posix()}"
+
+    # The alias is what the Secret holds; the resolved form is what Alembic gets.
+    assert configured_url != modal_app.database_url_for_path(mounted)
+
+    modal_app.assert_database_target(mounted, mounted, configured_url)
+
+
+def test_assert_database_target_accepts_relative_path_segments(modal_app, tmp_path):
+    """A URL containing ``.``/``..`` segments targets the same file."""
+    db_path = tmp_path / "aion.db"
+
+    for url in (
+        f"sqlite:///{tmp_path.as_posix()}/./aion.db",
+        f"sqlite:///{tmp_path.as_posix()}/nested/../aion.db",
+    ):
+        assert url != modal_app.database_url_for_path(db_path)
+        modal_app.assert_database_target(db_path, db_path, url)
+
+
+def test_assert_database_target_accepts_relative_sqlite_url(modal_app, tmp_path, monkeypatch):
+    """``sqlite:///aion.db`` is resolved against the working directory."""
+    monkeypatch.chdir(tmp_path)
+    db_path = tmp_path / "aion.db"
+
+    modal_app.assert_database_target(db_path, db_path, "sqlite:///aion.db")
+
+
+def test_assert_database_target_rejects_different_file_url(modal_app, tmp_path):
+    db_path = tmp_path / "aion.db"
+    other = tmp_path / "other.db"
+
+    with pytest.raises(RuntimeError, match="does not target the expected database file"):
+        modal_app.assert_database_target(db_path, db_path, f"sqlite:///{other.as_posix()}")
+
+
+@pytest.mark.parametrize(
+    "database_url",
+    [
+        "postgresql://user:pass@localhost:5432/aion",
+        "sqlite:///:memory:",
+        "sqlite://",
+        "sqlite:///",
+        "",
+        "   ",
+        "file:/data/aion.db",
+    ],
+)
+def test_assert_database_target_rejects_unsupported_url(modal_app, tmp_path, database_url):
+    db_path = tmp_path / "aion.db"
+
+    with pytest.raises(RuntimeError, match="DATABASE_URL"):
+        modal_app.assert_database_target(db_path, db_path, database_url)
+
+
+def test_sqlite_path_from_url_parsing(modal_app):
+    assert modal_app.sqlite_path_from_url("sqlite:////data/aion.db") == Path("/data/aion.db")
+    assert modal_app.sqlite_path_from_url("sqlite:////data/aion.db?timeout=5") == Path(
+        "/data/aion.db"
+    )
+    assert modal_app.sqlite_path_from_url("postgresql://host/aion") is None
+    assert modal_app.sqlite_path_from_url("sqlite:///:memory:") is None
+    assert modal_app.sqlite_path_from_url("") is None
+
+
 # ---------------------------------------------------------------------------
 # Failure paths in the safety sequence
 # ---------------------------------------------------------------------------
@@ -382,6 +465,25 @@ def test_upgrade_failure_propagates_and_skips_commit(modal_app, tmp_path):
     assert calls == ["upgrade"]
     assert "commit" not in volume.calls
     assert _revisions(db_path) == ["0004_saved_flows"]
+
+
+def test_run_alembic_upgrade_overrides_both_database_urls(modal_app, tmp_path, monkeypatch):
+    """The verified file always wins over ambient settings or Secret values."""
+    db_path = tmp_path / "aion.db"
+    captured = {}
+
+    def fake_run(*_args, **kwargs):
+        captured.update(kwargs["env"])
+        return subprocess.CompletedProcess(args=[], returncode=0, stdout="", stderr="")
+
+    monkeypatch.setenv("DATABASE_URL", "sqlite:////data/aion.db")
+    monkeypatch.setattr(modal_app.subprocess, "run", fake_run)
+
+    modal_app.run_alembic_upgrade(db_path, app_dir=str(API_DIR))
+
+    expected = modal_app.database_url_for_path(db_path)
+    assert captured["AION_MIGRATION_DATABASE_URL"] == expected
+    assert captured["DATABASE_URL"] == expected
 
 
 def test_run_alembic_upgrade_wraps_subprocess_failure(modal_app, tmp_path, monkeypatch):
