@@ -104,14 +104,113 @@ Add that exact URL to the Spotify Developer Dashboard.
 ## Safe migration procedure
 
 Migrations are exposed as an explicit Modal function and are not run when the
-web service starts:
+web service starts. `migrate()` performs these checks itself and aborts before
+committing the volume if any of them fails:
+
+1. Reload the `aion-data` volume.
+2. Require the target to be exactly `/data/aion.db` and the configured
+   `DATABASE_URL` to be `sqlite:////data/aion.db`.
+3. Require the database file to exist.
+4. Require `PRAGMA integrity_check` to return `ok`.
+5. Require the database's `alembic_version` to be exactly `0004_saved_flows`.
+6. Write a timestamped backup under `/data` using SQLite's online backup API
+   and integrity-check the backup.
+7. Run `alembic upgrade head` against that exact file.
+8. Require the applied revision to be `0005_manual_playlist_drafts`, the three
+   new `playlist_draft*` tables and the existing `saved_flows`/
+   `saved_flow_tracks`/`flow_exports` tables to be present.
+9. Require `PRAGMA wal_checkpoint(TRUNCATE)` to complete without reporting
+   `busy`.
+10. Commit the volume only after every check passes.
+
+**Operator precondition:** `max_containers=1` limits only the migration
+function. It does not stop the API function from writing to the same SQLite
+file on the shared volume, and SQLite pragmas are not a distributed lock.
+Before migrating you must:
+
+1. Stop the API deployment (or scale it to zero) and confirm no API containers
+   are running.
+2. Confirm no other function or process is writing to `aion-data`.
+3. Run the migration explicitly:
 
 ```powershell
-modal run modal_app.py::migrate
+modal run --env production modal_app.py::migrate
 ```
 
-Review migration output and back up/verify the volume before applying upgrades.
+4. Restart the API only after the migration reports success. If it aborts, the
+   volume is left untouched (apart from the verified backup file) and the
+   reported check must be resolved before retrying.
+
 `alembic upgrade head` is forward-only and must be run deliberately.
+
+## Safe enrichment procedure
+
+Enrichment is exposed as an explicit Modal function (`enrich`) and is not run
+when the web service starts. It uses the repaired Phase 1 runner and processes
+a bounded batch against the production SQLite database on the `aion-data`
+volume.
+
+Required argument:
+
+- `source`: enrichment provider name. Supported values are `soundcharts` and
+  `getsongbpm`. There is no default provider.
+
+Optional arguments:
+
+- `limit`: batch size, default `25`, maximum `500`.
+- `force`: re-query tracks already enriched for the selected source/version.
+
+Invocation:
+
+```powershell
+modal run --env production modal_app.py::enrich --source soundcharts
+modal run --env production modal_app.py::enrich --source soundcharts --limit 25
+modal run --env production modal_app.py::enrich --source getsongbpm --limit 100 --force
+```
+
+Operational precondition (single writer):
+
+`max_containers=1` limits only the `enrich` function. It does not stop the API
+function or any other writer from touching the same SQLite file. Before
+enriching you must:
+
+1. Stop the API deployment (or scale it to zero) and confirm no API containers
+   are running.
+2. Confirm no migration or other database writer is active.
+3. Run enrichment as a controlled maintenance operation; do not schedule
+   overlapping enrichment jobs.
+4. Restart the API only after enrichment has completed and the volume commit
+   has succeeded.
+
+Expected success behavior:
+
+1. The `aion-data` volume is reloaded.
+2. The runner validates source and limit, selects candidates, and queries the
+   provider.
+3. SQLite WAL checkpointing runs after database work.
+4. The SQLAlchemy engine is disposed.
+5. The volume is committed.
+6. A structured summary is returned, including `volume_committed: true`.
+
+Expected failure behavior:
+
+- If the runner fails after some per-track commits, checkpoint, engine
+  disposal, and volume commit are still attempted so completed work is not
+  discarded; the original runner exception is then re-raised.
+- If WAL checkpointing fails, the failure is reported clearly.
+- If engine disposal fails, the failure is reported clearly.
+- If `volume.commit()` fails, a `RuntimeError` containing "Volume commit
+  failed" is raised and success is not reported.
+- Cleanup is attempted exactly once.
+
+Verification without exposing secrets:
+
+- Confirm the command returns a summary with `status` and
+  `volume_committed: true`.
+- Re-run with a small `limit` and inspect aggregate counts only; do not print
+  credentials or raw provider payloads.
+- Restart the API and verify enrichment status endpoints reflect the updated
+  counts.
 
 ## Local development
 

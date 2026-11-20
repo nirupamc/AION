@@ -47,6 +47,7 @@ from app.enrichment.sources.getsongbpm import GetSongBPMEnrichmentSource
 from app.enrichment import EnrichmentQuery
 from app.enrichment.evaluation import load_sample, queries_from_sample, evaluate_sources, write_report
 from app.enrichment.persistence import already_enriched, persist_enrichment
+from app.enrichment.runner import MAX_LIMIT as ENRICHMENT_MAX_LIMIT
 from app.tracks import import_provider_tracks
 
 log = logging.getLogger(__name__)
@@ -635,7 +636,13 @@ async def cmd_enrich_library(args: argparse.Namespace) -> None:
             print(f"ERROR: unknown source '{source_name}'. Only 'getsongbpm' and 'soundcharts' are wired.")
             sys.exit(2)
 
-        limit = args.limit or 25
+        limit = 25 if args.limit is None else args.limit
+        if limit < 1 or limit > ENRICHMENT_MAX_LIMIT:
+            print(
+                f"ERROR: --limit must be between 1 and {ENRICHMENT_MAX_LIMIT} "
+                f"(got {limit})."
+            )
+            sys.exit(2)
         # Library queries are built from imported Spotify ProviderTrack rows
         # so the provenance stays tied to Spotify identity.
         rows = db.execute(

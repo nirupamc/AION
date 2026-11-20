@@ -41,6 +41,7 @@ from app.tracks import (
 from app.api import library as library_routes
 from app.api import flows as flows_routes
 from app.api import playlists as playlists_routes
+from app.api import enrichment as enrichment_routes
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +49,7 @@ router = APIRouter()
 router.include_router(library_routes.library_router)
 router.include_router(flows_routes.flows_router)
 router.include_router(playlists_routes.playlists_router)
+router.include_router(enrichment_routes.enrichment_router)
 
 
 @router.post("/smart-flow")
