@@ -23,11 +23,11 @@ from app.models import MusicAccount, OAuthToken, PlaylistDraftExport, ProviderTr
 from app.providers.base.models import ProviderPlaylistSummary
 
 
-def _track(session, n: int, *, spotify: bool = True) -> Track:
+def _track(session, n: int, *, spotify: bool = True, session_id=None) -> Track:
     track = Track(canonical_title=f"Track {n}", duration_ms=180000 + n)
     session.add(track); session.flush()
     if spotify:
-        session.add(ProviderTrack(track_id=track.id, provider="spotify", provider_track_id=f"sp-{n}", provider_uri=f"spotify:track:sp-{n}", provider_url=f"https://open.spotify.com/track/sp-{n}", raw_title=f"Track {n}", artist_display=f"Artist {n}", album_name=f"Album {n}"))
+        session.add(ProviderTrack(track_id=track.id, session_id=session_id, provider="spotify", provider_track_id=f"sp-{n}", provider_uri=f"spotify:track:sp-{n}", provider_url=f"https://open.spotify.com/track/sp-{n}", raw_title=f"Track {n}", artist_display=f"Artist {n}", album_name=f"Album {n}"))
     session.commit()
     return track
 
@@ -113,10 +113,22 @@ async def test_spotify_partial_export_preserves_order_and_history(session, monke
 
 
 def test_manual_playlist_api_crud(session):
+    from datetime import datetime, timedelta, timezone
+    import hashlib
     from fastapi.testclient import TestClient
     from app.main import app
-    tracks = [_track(session, n) for n in range(2)]
+    from app.models import Session as SessionModel
+
+    raw = "manual-api-session"
+    sess = SessionModel(
+        token_hash=hashlib.sha256(raw.encode()).hexdigest(),
+        expires_at=datetime.now(timezone.utc) + timedelta(days=30),
+    )
+    session.add(sess)
+    session.flush()
+    tracks = [_track(session, n, session_id=sess.id) for n in range(2)]
     client = TestClient(app)
+    client.cookies.set("aion_session", raw)
     response = client.post("/playlists/manual", json={"name": "API Manual", "track_ids": [tracks[1].id, tracks[0].id]})
     assert response.status_code == 200
     playlist = response.json()["playlist"]

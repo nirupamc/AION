@@ -76,6 +76,11 @@ class Settings(BaseSettings):
     frontend_url: str = ""
 
     database_url: str = "sqlite:///./data/aion.db"
+    # Explicit override for runtime database URL.
+    # When set (via OS env var AION_DATABASE_URL), it takes precedence over
+    # the .env DATABASE_URL so Alembic and the app runtime can independently
+    # point at different database files when needed.
+    aion_database_url: str = ""
 
     spotify_client_id: str = ""
     spotify_client_secret: str = ""
@@ -124,6 +129,11 @@ class Settings(BaseSettings):
     @field_validator("database_url", mode="after")
     @classmethod
     def _normalize_database_url(cls, v: str) -> str:
+        return _normalize_sqlite_url(v)
+
+    @field_validator("aion_database_url", mode="after")
+    @classmethod
+    def _normalize_aion_database_url(cls, v: str) -> str:
         return _normalize_sqlite_url(v)
 
     @field_validator("spotify_scopes")

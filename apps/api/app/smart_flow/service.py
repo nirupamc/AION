@@ -13,7 +13,7 @@ from .scoring import target_energy_profile, sequence_energy_score, overall_seque
 from .optimizer import beam_search, greedy_baseline
 from app.transitions.service import score_transition
 
-def _build_candidate_pool(session: Session, req) -> list[int]:
+def _build_candidate_pool(session: Session, req, *, session_id: Optional[int] = None) -> list[int]:
     # Merge filters from req and req.filters
     bpm_min = req.bpm_min or (req.filters.bpm_min if req.filters else None)
     bpm_max = req.bpm_max or (req.filters.bpm_max if req.filters else None)
@@ -22,15 +22,18 @@ def _build_candidate_pool(session: Session, req) -> list[int]:
     # candidate_track_ids if provided
     if req.candidate_track_ids:
         base_ids = req.candidate_track_ids
-        # validate existence
-        existing = session.execute(select(Track.id).where(Track.id.in_(base_ids))).scalars().all()
+        # Validate existence (and session membership when scoped).
+        existing_stmt = select(Track.id).where(Track.id.in_(base_ids))
+        if session_id is not None:
+            existing_stmt = existing_stmt.where(Track.id.in_(select(ProviderTrack.track_id).where(ProviderTrack.session_id == session_id)))
+        existing = session.execute(existing_stmt).scalars().all()
         base_ids = [tid for tid in base_ids if tid in existing]
     else:
         # Build from enriched tracks with filters
-        # Use ListParams to reuse filter logic? Simpler: get all enriched track ids then filter via library
-        # For now, get all distinct enriched track ids
-        all_enriched = session.execute(select(TrackAttribute.track_id).where(TrackAttribute.attribute_type=="tempo_bpm").distinct()).scalars().all()
-        # Apply filters via library if needed: we will filter via Python after
+        enriched_stmt = select(TrackAttribute.track_id).where(TrackAttribute.attribute_type == "tempo_bpm")
+        if session_id is not None:
+            enriched_stmt = enriched_stmt.where(TrackAttribute.track_id.in_(select(ProviderTrack.track_id).where(ProviderTrack.session_id == session_id)))
+        all_enriched = session.execute(enriched_stmt.distinct()).scalars().all()
         base_ids = all_enriched
 
     # Apply additional hard filters: bpm_range, allowed_camelot, mood/vibe/set_role via Python
@@ -68,9 +71,9 @@ def _build_candidate_pool(session: Session, req) -> list[int]:
 
     return sorted(set(base_ids))
 
-def generate_smart_flow(session: Session, req) -> dict[str, Any]:
+def generate_smart_flow(session: Session, req, *, session_id: Optional[int] = None) -> dict[str, Any]:
     start = time.time()
-    candidate_ids = _build_candidate_pool(session, req)
+    candidate_ids = _build_candidate_pool(session, req, session_id=session_id)
     # Artist map for repetition
     # Fetch provider tracks for artist
     artist_map: dict[int, str] = {}
@@ -79,7 +82,10 @@ def generate_smart_flow(session: Session, req) -> dict[str, Any]:
         all_for_artist = set(candidate_ids)
         if req.start_track_id:
             all_for_artist.add(req.start_track_id)
-        pts = session.execute(select(ProviderTrack.track_id, ProviderTrack.artist_display).where(ProviderTrack.track_id.in_(list(all_for_artist)))).all()
+        artist_stmt = select(ProviderTrack.track_id, ProviderTrack.artist_display).where(ProviderTrack.track_id.in_(list(all_for_artist)))
+        if session_id is not None:
+            artist_stmt = artist_stmt.where(ProviderTrack.session_id == session_id)
+        pts = session.execute(artist_stmt).all()
         # Need first artist per track
         for tid, artist in pts:
             # artist_display may be comma joined; take first
@@ -206,7 +212,10 @@ def generate_smart_flow(session: Session, req) -> dict[str, Any]:
     from sqlalchemy import select as sel
     seq_response=[]
     for idx, tid in enumerate(seq):
-        pt = session.execute(sel(ProviderTrack).where(ProviderTrack.track_id==tid).limit(1)).scalars().first()
+        pt_stmt = sel(ProviderTrack).where(ProviderTrack.track_id == tid)
+        if session_id is not None:
+            pt_stmt = pt_stmt.where(ProviderTrack.session_id == session_id)
+        pt = session.execute(pt_stmt.limit(1)).scalars().first()
         track_info = {
             "track_id": tid,
             "title": pt.raw_title if pt else None,

@@ -1,8 +1,33 @@
 """M11 — Playlist Export + DJ Workflow tests."""
+import hashlib
 import json
+from datetime import datetime, timedelta, timezone
+
 import pytest
-from app.models import Track, ProviderTrack, SavedFlow, SavedFlowTrack, FlowExport
+from app.models import Track, ProviderTrack, SavedFlow, SavedFlowTrack, FlowExport, Session as SessionModel
 from app.db import get_session_factory
+
+_API_RAW = "flows-api-session"
+
+
+def _api_client(session):
+    """Return a TestClient plus a session id that owns its cookie."""
+    from fastapi.testclient import TestClient
+    from app.main import app
+
+    token_hash = hashlib.sha256(_API_RAW.encode()).hexdigest()
+    sess = session.query(SessionModel).filter_by(token_hash=token_hash).one_or_none()
+    if sess is None:
+        sess = SessionModel(
+            token_hash=token_hash,
+            expires_at=datetime.now(timezone.utc) + timedelta(days=30),
+        )
+        session.add(sess)
+        session.flush()
+        session.commit()
+    client = TestClient(app)
+    client.cookies.set("aion_session", _API_RAW)
+    return client, sess.id
 
 
 # ─── Helpers ───
@@ -334,10 +359,8 @@ def test_api_list_flows(session):
     tracks = [_make_track(session, i, artist=f"Art{i}") for i in range(3)]
     resp = _mock_flow_response(tracks)
     from app.flows import save_flow
-    save_flow(session, name="List Test 1", description=None, flow_response=resp, request_params={"target_track_count": 3, "energy_shape": "maintain"})
-    from fastapi.testclient import TestClient
-    from app.main import app
-    client = TestClient(app)
+    client, sid = _api_client(session)
+    save_flow(session, name="List Test 1", description=None, flow_response=resp, request_params={"target_track_count": 3, "energy_shape": "maintain"}, session_id=sid)
     result = client.get("/flows")
     assert result.status_code == 200
     assert result.json()["count"] >= 1
@@ -347,10 +370,8 @@ def test_api_get_flow(session):
     tracks = [_make_track(session, i, artist=f"Art{i}") for i in range(3)]
     resp = _mock_flow_response(tracks)
     from app.flows import save_flow
-    flow = save_flow(session, name="Get API Test", description=None, flow_response=resp, request_params={"target_track_count": 3, "energy_shape": "maintain"})
-    from fastapi.testclient import TestClient
-    from app.main import app
-    client = TestClient(app)
+    client, sid = _api_client(session)
+    flow = save_flow(session, name="Get API Test", description=None, flow_response=resp, request_params={"target_track_count": 3, "energy_shape": "maintain"}, session_id=sid)
     result = client.get(f"/flows/{flow.id}")
     assert result.status_code == 200
     assert result.json()["name"] == "Get API Test"
@@ -360,10 +381,8 @@ def test_api_delete_flow(session):
     tracks = [_make_track(session, i, artist=f"Art{i}") for i in range(3)]
     resp = _mock_flow_response(tracks)
     from app.flows import save_flow
-    flow = save_flow(session, name="Del API Test", description=None, flow_response=resp, request_params={"target_track_count": 3, "energy_shape": "maintain"})
-    from fastapi.testclient import TestClient
-    from app.main import app
-    client = TestClient(app)
+    client, sid = _api_client(session)
+    flow = save_flow(session, name="Del API Test", description=None, flow_response=resp, request_params={"target_track_count": 3, "energy_shape": "maintain"}, session_id=sid)
     result = client.delete(f"/flows/{flow.id}")
     assert result.status_code == 200
     assert result.json()["status"] == "deleted"
@@ -376,10 +395,8 @@ def test_api_text_export(session):
     tracks = [_make_track(session, i, artist=f"Art{i}") for i in range(3)]
     resp = _mock_flow_response(tracks)
     from app.flows import save_flow
-    flow = save_flow(session, name="TXT API", description=None, flow_response=resp, request_params={"target_track_count": 3, "energy_shape": "maintain"})
-    from fastapi.testclient import TestClient
-    from app.main import app
-    client = TestClient(app)
+    client, sid = _api_client(session)
+    flow = save_flow(session, name="TXT API", description=None, flow_response=resp, request_params={"target_track_count": 3, "energy_shape": "maintain"}, session_id=sid)
     result = client.get(f"/flows/{flow.id}/export/text")
     assert result.status_code == 200
     assert "AION SMART FLOW" in result.text
@@ -390,10 +407,8 @@ def test_api_csv_export(session):
     tracks = [_make_track(session, i, artist=f"Art{i}") for i in range(3)]
     resp = _mock_flow_response(tracks)
     from app.flows import save_flow
-    flow = save_flow(session, name="CSV API", description=None, flow_response=resp, request_params={"target_track_count": 3, "energy_shape": "maintain"})
-    from fastapi.testclient import TestClient
-    from app.main import app
-    client = TestClient(app)
+    client, sid = _api_client(session)
+    flow = save_flow(session, name="CSV API", description=None, flow_response=resp, request_params={"target_track_count": 3, "energy_shape": "maintain"}, session_id=sid)
     result = client.get(f"/flows/{flow.id}/export/csv")
     assert result.status_code == 200
     assert "position,title" in result.text

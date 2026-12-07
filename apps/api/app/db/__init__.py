@@ -9,7 +9,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-from app.core.config import settings
+from app.core.config import settings, _normalize_sqlite_url
 from app.core.logging import get_logger
 
 log = get_logger(__name__)
@@ -45,7 +45,7 @@ def _ensure_sqlite_directory(url: str) -> None:
 
 
 def _build_engine() -> Engine:
-    url = settings.database_url
+    url = _normalize_sqlite_url(settings.aion_database_url or settings.database_url)
     connect_args: dict = {}
     if url.startswith("sqlite"):
         connect_args["check_same_thread"] = False

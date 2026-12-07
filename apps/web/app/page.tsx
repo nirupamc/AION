@@ -310,6 +310,7 @@ export default function Page() {
       if (bpmMax) body.bpm_max = Number(bpmMax);
       const res = await fetch("/api/smart-flow", {
         method: "POST",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       });
@@ -392,7 +393,7 @@ export default function Page() {
     setConnecting(true);
     setConnectError(null);
     try {
-      const response = await fetch("/api/auth/spotify/login");
+      const response = await fetch("/api/auth/spotify/login", { credentials: "include" });
       if (!response.ok) throw new Error(`Spotify connection failed: ${response.status}`);
       const body = await response.json();
       if (!body.authorization_url) throw new Error("Spotify authorization URL was not returned");
@@ -492,7 +493,7 @@ export default function Page() {
           {!spotifyAcct ? (
             <button
               onClick={async () => {
-                const r = await fetch("/api/auth/spotify/login");
+                const r = await fetch("/api/auth/spotify/login", { credentials: "include" });
                 const d = await r.json();
                 window.location.href = d.authorization_url;
               }}
@@ -503,7 +504,7 @@ export default function Page() {
           ) : (
             <button
               onClick={async () => {
-                await fetch(`/api/import/liked-songs?provider_user_id=${encodeURIComponent(spotifyAcct.provider_user_id)}`, { method: "POST" });
+                await fetch(`/api/import/liked-songs`, { method: "POST", credentials: "include" });
                 void loadStatus();
                 void loadTracks();
               }}

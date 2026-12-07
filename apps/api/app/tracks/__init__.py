@@ -74,11 +74,23 @@ def import_provider_tracks(
     items: Iterable[IncomingProviderTrack],
     *,
     retain_raw: bool = True,
+    session_id: Optional[int] = None,
 ) -> ImportStats:
+    """Import provider tracks into one session's library.
+
+    ``session_id=None`` targets the unclaimed legacy rows. It never picks an
+    arbitrary session, and it never assigns legacy rows to a session.
+    """
     stats = ImportStats()
     for pt in items:
         stats.fetched += 1
-        _import_one(session, pt, stats, retain_raw=retain_raw)
+        _import_one(
+            session,
+            pt,
+            stats,
+            retain_raw=retain_raw,
+            session_id=session_id,
+        )
     session.commit()
     return stats
 
@@ -89,10 +101,17 @@ def _import_one(
     stats: ImportStats,
     *,
     retain_raw: bool,
+    session_id: Optional[int],
 ) -> None:
-    # 1. Existing ProviderTrack by (provider, provider_track_id)?
+    # 1. Existing ProviderTrack for THIS session (or legacy NULL rows).
+    scope = (
+        ProviderTrack.session_id == session_id
+        if session_id is not None
+        else ProviderTrack.session_id.is_(None)
+    )
     existing_pt = session.execute(
         select(ProviderTrack).where(
+            scope,
             ProviderTrack.provider == pt.provider,
             ProviderTrack.provider_track_id == pt.provider_track_id,
         )
@@ -144,6 +163,7 @@ def _import_one(
     session.add(
         ProviderTrack(
             track_id=track.id,
+            session_id=session_id,
             provider=pt.provider,
             provider_track_id=pt.provider_track_id,
             provider_uri=pt.provider_uri,
@@ -239,28 +259,33 @@ def _ensure_identifier(
         stats.spotify_id_identifiers_added += 1
 
 
-def count_local_provider_tracks(session: Session, *, provider: str) -> int:
-    """Return the number of ProviderTrack rows we have for the given provider.
+def count_local_provider_tracks(
+    session: Session, *, provider: str, session_id: Optional[int] = None
+) -> int:
+    """Return the number of ProviderTrack rows for the given provider.
 
-    Cheap, indexed query. Used by the import endpoint to decide whether a
-    full Spotify pagination is needed or we can short-circuit.
+    When ``session_id`` is provided the count is scoped to that session's
+    library. When it is omitted, every row is counted (CLI / diagnostics).
     """
-    return (
-        session.execute(
-            select(func.count(ProviderTrack.id)).where(
-                ProviderTrack.provider == provider
-            )
-        ).scalar_one()
+    stmt = select(func.count(ProviderTrack.id)).where(
+        ProviderTrack.provider == provider
     )
+    if session_id is not None:
+        stmt = stmt.where(ProviderTrack.session_id == session_id)
+    return session.execute(stmt).scalar_one()
 
 
-def latest_local_saved_at(session: Session, *, provider: str) -> Optional[object]:
+def latest_local_saved_at(
+    session: Session, *, provider: str, session_id: Optional[int] = None
+) -> Optional[object]:
     """Return the most recent saved_at we have on file for this provider.
 
-    Used together with `count_local_provider_tracks` to short-circuit the
-    import when the local snapshot is already in sync with the provider.
-    Returns None when no rows exist.
+    When ``session_id`` is provided the value is scoped to that session's
+    library; otherwise every row is considered.
     """
-    return session.execute(
-        select(func.max(ProviderTrack.saved_at)).where(ProviderTrack.provider == provider)
-    ).scalar_one()
+    stmt = select(func.max(ProviderTrack.saved_at)).where(
+        ProviderTrack.provider == provider
+    )
+    if session_id is not None:
+        stmt = stmt.where(ProviderTrack.session_id == session_id)
+    return session.execute(stmt).scalar_one()

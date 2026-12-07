@@ -58,8 +58,14 @@ def get_library_dna(session: Session, params: ListParams) -> dict[str, Any]:
     # distinct tracks in filtered set
     filtered_track_ids = list({pt.track_id for pt in filtered_rows})
     total_tracks_filtered = len(filtered_track_ids)
-    # overall library totals (unfiltered) for coverage context
-    total_tracks_all = session.scalar(select(func.count(Track.id))) or 0
+    # overall library totals (unfiltered) for coverage context, scoped to
+    # the session's own membership when one is provided.
+    total_stmt = select(func.count(func.distinct(ProviderTrack.track_id)))
+    if params.session_id is not None:
+        total_stmt = total_stmt.where(
+            ProviderTrack.session_id == params.session_id
+        )
+    total_tracks_all = session.scalar(total_stmt) or 0
 
     if not filtered_track_ids:
         return {

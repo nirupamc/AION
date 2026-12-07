@@ -110,6 +110,39 @@ def _present(value: str) -> str:
     return "PRESENT" if value else "MISSING"
 
 
+async def cmd_claim_token(args: argparse.Namespace) -> None:
+    """Create a one-time, explicit ownership token for legacy AION data.
+
+    The raw token is printed once. Only its hash is stored. Run this only
+    against the local database; it never contacts Modal or production.
+    """
+    from app.auth.claim_store import ClaimError, create_claim, legacy_counts
+
+    db = get_session_factory()()
+    try:
+        counts = legacy_counts(db)
+        _section("AION LEGACY CLAIM")
+        _kv("unowned_accounts", counts["accounts"])
+        _kv("unowned_provider_tracks", counts["provider_tracks"])
+        _kv("unowned_saved_flows", counts["saved_flows"])
+        _kv("unowned_playlist_drafts", counts["playlist_drafts"])
+        try:
+            _claim, raw = create_claim(db, ttl_minutes=args.ttl_minutes)
+        except ClaimError as exc:
+            print(f"ERROR: {exc}")
+            sys.exit(3)
+        _kv("expires_in_minutes", args.ttl_minutes)
+        print()
+        print("  Paste this token ONCE in the AION browser session you want to own")
+        print("  the existing data (POST /auth/claim/legacy):")
+        print()
+        print(f"    {raw}")
+        print()
+        print("  The token is not stored anywhere and cannot be shown again.")
+    finally:
+        db.close()
+
+
 async def cmd_status(_args: argparse.Namespace) -> None:
     # -- Safe diagnostics (never print secret values) --
     _section("AION STATUS — CONFIG")
@@ -815,6 +848,9 @@ def main(argv: Optional[list[str]] = None) -> None:
 
     sub.add_parser("status")
 
+    p_claim = sub.add_parser("claim-token")
+    p_claim.add_argument("--ttl-minutes", type=int, default=60)
+
     p_imp = sub.add_parser("import-liked")
     p_imp.add_argument("--provider-user-id", default=None)
     p_imp.add_argument("--max-pages", type=int, default=None)
@@ -858,6 +894,8 @@ def main(argv: Optional[list[str]] = None) -> None:
     args = parser.parse_args(argv)
     if args.cmd == "status":
         asyncio.run(cmd_status(args))
+    elif args.cmd == "claim-token":
+        asyncio.run(cmd_claim_token(args))
     elif args.cmd == "import-liked":
         asyncio.run(cmd_import_liked(args))
     elif args.cmd == "spotify-probe":

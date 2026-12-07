@@ -17,7 +17,10 @@ def upsert_account(
     provider: str,
     provider_user_id: str,
     display_name: Optional[str] = None,
+    session_id: Optional[int] = None,
 ) -> MusicAccount:
+    # Look up globally by provider + provider_user_id first, so we never
+    # create a duplicate that violates the unique constraint.
     account = session.execute(
         select(MusicAccount).where(
             MusicAccount.provider == provider,
@@ -29,11 +32,26 @@ def upsert_account(
             provider=provider,
             provider_user_id=provider_user_id,
             display_name=display_name,
+            session_id=session_id,
         )
         session.add(account)
         session.flush()
     elif display_name and account.display_name != display_name:
         account.display_name = display_name
+    # Never bind an unowned (legacy) account implicitly: a brand-new browser
+    # session must not adopt an existing Spotify account merely by logging in.
+    # Unowned data is assigned only through the explicit legacy claim flow.
+    if session_id is not None and account.session_id is None:
+        raise ValueError(
+            "spotify account is not assigned to a session; "
+            "run the explicit legacy claim first"
+        )
+    if (
+        session_id is not None
+        and account.session_id is not None
+        and account.session_id != session_id
+    ):
+        raise ValueError("spotify account already connected to another session")
     return account
 
 

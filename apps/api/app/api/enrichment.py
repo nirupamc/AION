@@ -14,9 +14,10 @@ from fastapi import APIRouter, Depends
 from sqlalchemy import distinct, func, select
 from sqlalchemy.orm import Session
 
+from app.auth.deps import SessionRecord, get_session
 from app.db import get_db
 from app.enrichment import SOUNDCHARTS_ATTRIBUTE_NAMES
-from app.models import Track, TrackAttribute
+from app.models import ProviderTrack, TrackAttribute
 
 enrichment_router = APIRouter()
 
@@ -31,10 +32,26 @@ COVERAGE_DEFINITION = (
 
 
 @enrichment_router.get("/enrichment/status")
-def enrichment_status(db: Session = Depends(get_db)) -> dict[str, Any]:
-    """Return a snapshot of persisted enrichment coverage (read-only)."""
-    total_tracks = db.scalar(select(func.count(Track.id))) or 0
-    attribute_rows = db.scalar(select(func.count(TrackAttribute.id))) or 0
+def enrichment_status(
+    session_record: SessionRecord = Depends(get_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Return session-scoped persisted enrichment coverage (read-only)."""
+    session_track_ids = (
+        select(ProviderTrack.track_id)
+        .where(ProviderTrack.session_id == session_record.id)
+        .distinct()
+    )
+    total_tracks = db.scalar(
+        select(func.count(func.distinct(ProviderTrack.track_id))).where(
+            ProviderTrack.session_id == session_record.id
+        )
+    ) or 0
+    attribute_rows = db.scalar(
+        select(func.count(TrackAttribute.id)).where(
+            TrackAttribute.track_id.in_(session_track_ids)
+        )
+    ) or 0
 
     rows_by_type: dict[str, int] = {}
     tracks_by_type: dict[str, int] = {}
@@ -43,7 +60,9 @@ def enrichment_status(db: Session = Depends(get_db)) -> dict[str, Any]:
             TrackAttribute.attribute_type,
             func.count(TrackAttribute.id),
             func.count(distinct(TrackAttribute.track_id)),
-        ).group_by(TrackAttribute.attribute_type)
+        )
+        .where(TrackAttribute.track_id.in_(session_track_ids))
+        .group_by(TrackAttribute.attribute_type)
     ).all():
         rows_by_type[str(attribute_type)] = int(row_count or 0)
         tracks_by_type[str(attribute_type)] = int(track_count or 0)
@@ -56,7 +75,9 @@ def enrichment_status(db: Session = Depends(get_db)) -> dict[str, Any]:
     }
 
     tracks_with_any_attribute = db.scalar(
-        select(func.count(distinct(TrackAttribute.track_id)))
+        select(func.count(distinct(TrackAttribute.track_id))).where(
+            TrackAttribute.track_id.in_(session_track_ids)
+        )
     ) or 0
     enriched_tracks = distinct_attributes["tempo_bpm"]
 
@@ -72,12 +93,17 @@ def enrichment_status(db: Session = Depends(get_db)) -> dict[str, Any]:
                 func.count(TrackAttribute.id),
                 func.count(distinct(TrackAttribute.track_id)),
             )
+            .where(TrackAttribute.track_id.in_(session_track_ids))
             .group_by(TrackAttribute.source_name)
             .order_by(TrackAttribute.source_name)
         ).all()
     ]
 
-    latest_observed_at = db.scalar(select(func.max(TrackAttribute.observed_at)))
+    latest_observed_at = db.scalar(
+        select(func.max(TrackAttribute.observed_at)).where(
+            TrackAttribute.track_id.in_(session_track_ids)
+        )
+    )
 
     coverage = round(enriched_tracks / total_tracks, 4) if total_tracks else 0.0
 

@@ -43,7 +43,7 @@ ALEMBIC_INI = f"{APP_DIR}/alembic.ini"
 # The revision the production volume must currently be on, and the revision the
 # upgrade must land on. These are database revisions, not migration script heads.
 PRE_MIGRATION_REVISION = "0004_saved_flows"
-POST_MIGRATION_REVISION = "0005_manual_playlist_drafts"
+POST_MIGRATION_REVISION = "0010_session_library_membership"
 
 NEW_PLAYLIST_TABLES = (
     "playlist_drafts",

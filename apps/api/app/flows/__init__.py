@@ -35,6 +35,7 @@ def save_flow(
     description: Optional[str],
     flow_response: dict[str, Any],
     request_params: dict[str, Any],
+    session_id: Optional[int] = None,
 ) -> SavedFlow:
     """Persist a Smart Flow response as a SavedFlow with SavedFlowTracks."""
     flow = SavedFlow(
@@ -54,6 +55,7 @@ def save_flow(
         optimizer_version=OPTIMIZER_VERSION,
         transition_model_version=TRANSITION_MODEL_VERSION,
         status=flow_response.get("status", "ok"),
+        session_id=session_id,
     )
     session.add(flow)
     session.flush()
@@ -86,36 +88,39 @@ def save_flow(
 
 # ─── CRUD ───
 
-def list_flows(session: Session, limit: int = 50, offset: int = 0) -> list[dict[str, Any]]:
-    stmt = (
-        select(SavedFlow)
-        .order_by(SavedFlow.created_at.desc())
-        .limit(limit)
-        .offset(offset)
-    )
+def list_flows(session: Session, limit: int = 50, offset: int = 0, *, session_id: Optional[int] = None) -> list[dict[str, Any]]:
+    stmt = select(SavedFlow).order_by(SavedFlow.created_at.desc()).limit(limit).offset(offset)
+    if session_id is not None:
+        stmt = stmt.where(SavedFlow.session_id == session_id)
     flows = session.execute(stmt).scalars().all()
     return [_flow_summary(f) for f in flows]
 
 
-def get_flow(session: Session, flow_id: int) -> Optional[dict[str, Any]]:
+def get_flow(session: Session, flow_id: int, *, session_id: Optional[int] = None) -> Optional[dict[str, Any]]:
     flow = session.get(SavedFlow, flow_id)
     if not flow:
+        return None
+    if session_id is not None and flow.session_id != session_id:
         return None
     return _flow_detail(flow)
 
 
-def delete_flow(session: Session, flow_id: int) -> bool:
+def delete_flow(session: Session, flow_id: int, *, session_id: Optional[int] = None) -> bool:
     flow = session.get(SavedFlow, flow_id)
     if not flow:
+        return False
+    if session_id is not None and flow.session_id != session_id:
         return False
     session.delete(flow)
     session.commit()
     return True
 
 
-def rename_flow(session: Session, flow_id: int, name: str, description: Optional[str] = None) -> Optional[dict[str, Any]]:
+def rename_flow(session: Session, flow_id: int, name: str, description: Optional[str] = None, *, session_id: Optional[int] = None) -> Optional[dict[str, Any]]:
     flow = session.get(SavedFlow, flow_id)
     if not flow:
+        return None
+    if session_id is not None and flow.session_id != session_id:
         return None
     flow.name = name
     if description is not None:
@@ -300,6 +305,7 @@ async def export_to_spotify(
     playlist_name: str,
     description: str = "",
     is_public: bool = False,
+    session_id: Optional[int] = None,
 ) -> dict[str, Any]:
     """Export a saved flow to a Spotify playlist."""
     from app.providers.spotify.provider import SpotifyProvider
@@ -315,13 +321,16 @@ async def export_to_spotify(
     flow = session.get(SavedFlow, flow_id)
     if not flow:
         raise ValueError("flow not found")
+    if session_id is not None and flow.session_id != session_id:
+        raise ValueError("flow not found")
 
     tracks = sorted(flow.tracks, key=lambda t: t.position)
 
     # Get Spotify account + token
-    account = session.execute(
-        select(MusicAccount).where(MusicAccount.provider == "spotify")
-    ).scalar_one_or_none()
+    account_q = select(MusicAccount).where(MusicAccount.provider == "spotify")
+    if session_id is not None:
+        account_q = account_q.where(MusicAccount.session_id == session_id)
+    account = session.execute(account_q).scalar_one_or_none()
     if not account:
         raise ValueError("no connected Spotify account")
 
@@ -335,10 +344,12 @@ async def export_to_spotify(
     skipped = []
     spotify_ids = []
     for t in tracks:
+        pt_scope = [ProviderTrack.session_id == session_id] if session_id is not None else []
         pt = session.execute(
             select(ProviderTrack).where(
                 ProviderTrack.track_id == t.track_id,
                 ProviderTrack.provider == "spotify",
+                *pt_scope,
             ).limit(1)
         ).scalars().first()
         if pt and pt.provider_track_id:

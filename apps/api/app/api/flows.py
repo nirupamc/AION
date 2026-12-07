@@ -4,11 +4,12 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
+from app.auth.deps import SessionRecord, get_session
 from app.db import get_db
 
 flows_router = APIRouter(prefix="/flows", tags=["flows"])
@@ -49,24 +50,25 @@ class SpotifyExportRequest(BaseModel):
 def list_flows(
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
-    db: Session = __import__("fastapi", fromlist=["Depends"]).Depends(get_db),
+    session_record: SessionRecord = Depends(get_session),
+    db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     from app.flows import list_flows as _list
-    flows = _list(db, limit=limit, offset=offset)
+    flows = _list(db, limit=limit, offset=offset, session_id=session_record.id)
     return {"flows": flows, "count": len(flows)}
 
 
 @flows_router.get("/{flow_id}")
-def get_flow(flow_id: int, db: Session = __import__("fastapi", fromlist=["Depends"]).Depends(get_db)) -> dict[str, Any]:
+def get_flow(flow_id: int, session_record: SessionRecord = Depends(get_session), db: Session = Depends(get_db)) -> dict[str, Any]:
     from app.flows import get_flow as _get
-    result = _get(db, flow_id)
+    result = _get(db, flow_id, session_id=session_record.id)
     if not result:
         raise HTTPException(404, "flow not found")
     return result
 
 
 @flows_router.post("")
-def create_flow(req: SaveFlowRequest, db: Session = __import__("fastapi", fromlist=["Depends"]).Depends(get_db)) -> dict[str, Any]:
+def create_flow(req: SaveFlowRequest, session_record: SessionRecord = Depends(get_session), db: Session = Depends(get_db)) -> dict[str, Any]:
     from app.flows import save_flow
     flow = save_flow(
         db,
@@ -74,6 +76,7 @@ def create_flow(req: SaveFlowRequest, db: Session = __import__("fastapi", fromli
         description=req.description,
         flow_response=req.flow_response,
         request_params=req.request_params,
+        session_id=session_record.id,
     )
     return {
         "id": flow.id,
@@ -84,18 +87,18 @@ def create_flow(req: SaveFlowRequest, db: Session = __import__("fastapi", fromli
 
 
 @flows_router.patch("/{flow_id}")
-def rename_flow(flow_id: int, req: RenameFlowRequest, db: Session = __import__("fastapi", fromlist=["Depends"]).Depends(get_db)) -> dict[str, Any]:
+def rename_flow(flow_id: int, req: RenameFlowRequest, session_record: SessionRecord = Depends(get_session), db: Session = Depends(get_db)) -> dict[str, Any]:
     from app.flows import rename_flow as _rename
-    result = _rename(db, flow_id, name=req.name, description=req.description)
+    result = _rename(db, flow_id, name=req.name, description=req.description, session_id=session_record.id)
     if not result:
         raise HTTPException(404, "flow not found")
     return result
 
 
 @flows_router.delete("/{flow_id}")
-def delete_flow(flow_id: int, db: Session = __import__("fastapi", fromlist=["Depends"]).Depends(get_db)) -> dict[str, str]:
+def delete_flow(flow_id: int, session_record: SessionRecord = Depends(get_session), db: Session = Depends(get_db)) -> dict[str, str]:
     from app.flows import delete_flow as _delete
-    ok = _delete(db, flow_id)
+    ok = _delete(db, flow_id, session_id=session_record.id)
     if not ok:
         raise HTTPException(404, "flow not found")
     return {"status": "deleted"}
@@ -104,7 +107,7 @@ def delete_flow(flow_id: int, db: Session = __import__("fastapi", fromlist=["Dep
 # ─── SAVE from generated flow ───
 
 @flows_router.post("/save")
-def save_generated_flow(req: SaveFlowRequest, db: Session = __import__("fastapi", fromlist=["Depends"]).Depends(get_db)) -> dict[str, Any]:
+def save_generated_flow(req: SaveFlowRequest, session_record: SessionRecord = Depends(get_session), db: Session = Depends(get_db)) -> dict[str, Any]:
     """Save a Smart Flow response directly."""
     from app.flows import save_flow
     flow = save_flow(
@@ -113,6 +116,7 @@ def save_generated_flow(req: SaveFlowRequest, db: Session = __import__("fastapi"
         description=req.description,
         flow_response=req.flow_response,
         request_params=req.request_params,
+        session_id=session_record.id,
     )
     return {
         "id": flow.id,
@@ -125,7 +129,10 @@ def save_generated_flow(req: SaveFlowRequest, db: Session = __import__("fastapi"
 # ─── EXPORTS ───
 
 @flows_router.get("/{flow_id}/export/text")
-def export_text(flow_id: int, db: Session = __import__("fastapi", fromlist=["Depends"]).Depends(get_db)) -> Response:
+def export_text(flow_id: int, session_record: SessionRecord = Depends(get_session), db: Session = Depends(get_db)) -> Response:
+    from app.flows import get_flow as _gf
+    if not _gf(db, flow_id, session_id=session_record.id):
+        raise HTTPException(404, "flow not found")
     from app.flows import export_text as _text, _sanitize_filename
     text = _text(db, flow_id)
     if not text:
@@ -144,7 +151,10 @@ def export_text(flow_id: int, db: Session = __import__("fastapi", fromlist=["Dep
 
 
 @flows_router.get("/{flow_id}/export/csv")
-def export_csv(flow_id: int, db: Session = __import__("fastapi", fromlist=["Depends"]).Depends(get_db)) -> Response:
+def export_csv(flow_id: int, session_record: SessionRecord = Depends(get_session), db: Session = Depends(get_db)) -> Response:
+    from app.flows import get_flow as _gf
+    if not _gf(db, flow_id, session_id=session_record.id):
+        raise HTTPException(404, "flow not found")
     from app.flows import export_csv as _csv, _sanitize_filename
     csv_text = _csv(db, flow_id)
     if not csv_text:
@@ -162,9 +172,12 @@ def export_csv(flow_id: int, db: Session = __import__("fastapi", fromlist=["Depe
 
 
 @flows_router.get("/{flow_id}/export/json")
-def export_json(flow_id: int, db: Session = __import__("fastapi", fromlist=["Depends"]).Depends(get_db)) -> dict[str, Any]:
+def export_json(flow_id: int, session_record: SessionRecord = Depends(get_session), db: Session = Depends(get_db)) -> dict[str, Any]:
     from app.flows import export_json as _json
     result = _json(db, flow_id)
+    from app.flows import get_flow as _gf
+    if not _gf(db, flow_id, session_id=session_record.id):
+        raise HTTPException(404, "flow not found")
     if not result:
         raise HTTPException(404, "flow not found")
     return result
@@ -174,7 +187,8 @@ def export_json(flow_id: int, db: Session = __import__("fastapi", fromlist=["Dep
 async def export_spotify(
     flow_id: int,
     req: SpotifyExportRequest,
-    db: Session = __import__("fastapi", fromlist=["Depends"]).Depends(get_db),
+    session_record: SessionRecord = Depends(get_session),
+    db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     from app.flows import export_to_spotify
     try:
@@ -184,6 +198,7 @@ async def export_spotify(
             playlist_name=req.playlist_name,
             description=req.description,
             is_public=req.public,
+            session_id=session_record.id,
         )
     except ValueError as e:
         raise HTTPException(400, str(e)) from e

@@ -9,6 +9,7 @@ so true failures are not collapsed into a silent 500.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 from datetime import datetime, timezone
 
@@ -72,12 +73,20 @@ def test_count_and_latest_local_provider_tracks(session):
 
 def test_endpoint_short_circuits_when_in_sync(session, monkeypatch):
     """A re-run where local matches remote must NOT paginate Spotify."""
+    from app.models import Session as _SessionModel
+    from datetime import timedelta, timezone as _tz
+    _raw = "test-session-token"
+    _sess = _SessionModel(token_hash=hashlib.sha256(_raw.encode()).hexdigest(), expires_at=datetime.now(_tz.utc)+timedelta(days=30))
+    session.add(_sess); session.flush()
+    _sid = _sess.id
+
     # Seed: account + token + 2 provider tracks with known saved_at.
     acct = MusicAccount(
         provider="spotify",
         provider_user_id="test-user",
         display_name="Test",
         is_active=True,
+        session_id=_sid,
     )
     session.add(acct)
     session.flush()
@@ -93,7 +102,7 @@ def test_endpoint_short_circuits_when_in_sync(session, monkeypatch):
     import_provider_tracks(session, [
         _incoming("t1", isrc="I1", saved_at=datetime(2026, 1, 1, tzinfo=timezone.utc)),
         _incoming("t2", isrc="I2", saved_at=latest),
-    ])
+    ], session_id=_sid)
     session.commit()
 
     # Stub the Spotify provider so we can observe whether the expensive
@@ -123,10 +132,8 @@ def test_endpoint_short_circuits_when_in_sync(session, monkeypatch):
     monkeypatch.setattr("app.api.SpotifyProvider", _factory)
 
     client = TestClient(app)
-    r = client.post(
-        "/import/liked-songs",
-        params={"provider_user_id": "test-user"},
-    )
+    client.cookies.set("aion_session", _raw)
+    r = client.post("/import/liked-songs")
     assert r.status_code == 200, r.text
     body = r.json()
     assert body["short_circuited"] is True
@@ -140,8 +147,14 @@ def test_endpoint_short_circuits_when_in_sync(session, monkeypatch):
 def test_endpoint_maps_provider_auth_error_to_401(session, monkeypatch):
     from app.providers.base.errors import ProviderAuthenticationError
 
+    from app.models import Session as _SessionModel
+    from datetime import timedelta, timezone as _tz
+    _raw2 = "test-session-token-2"
+    _sess2 = _SessionModel(token_hash=hashlib.sha256(_raw2.encode()).hexdigest(), expires_at=datetime.now(_tz.utc)+timedelta(days=30))
+    session.add(_sess2); session.flush()
     acct = MusicAccount(
         provider="spotify", provider_user_id="u2", display_name="U2", is_active=True,
+        session_id=_sess2.id,
     )
     session.add(acct)
     session.flush()
@@ -169,7 +182,8 @@ def test_endpoint_maps_provider_auth_error_to_401(session, monkeypatch):
     monkeypatch.setattr("app.api.oauth.refresh_tokens", _bad_refresh)
 
     client = TestClient(app)
-    r = client.post("/import/liked-songs", params={"provider_user_id": "u2"})
+    client.cookies.set("aion_session", _raw2)
+    r = client.post("/import/liked-songs")
     assert r.status_code == 401, r.text
     assert "Reconnect Spotify" in r.text
 
@@ -177,8 +191,14 @@ def test_endpoint_maps_provider_auth_error_to_401(session, monkeypatch):
 def test_endpoint_maps_rate_limit_to_429(session, monkeypatch):
     from app.providers.base.errors import ProviderRateLimitError
 
+    from app.models import Session as _SessionModel
+    from datetime import timedelta, timezone as _tz
+    _raw3 = "test-session-token-3"
+    _sess3 = _SessionModel(token_hash=hashlib.sha256(_raw3.encode()).hexdigest(), expires_at=datetime.now(_tz.utc)+timedelta(days=30))
+    session.add(_sess3); session.flush()
     acct = MusicAccount(
         provider="spotify", provider_user_id="u3", display_name="U3", is_active=True,
+        session_id=_sess3.id,
     )
     session.add(acct)
     session.flush()
@@ -201,7 +221,8 @@ def test_endpoint_maps_rate_limit_to_429(session, monkeypatch):
     monkeypatch.setattr("app.api.SpotifyProvider", lambda *a, **k: _RateLimited())
 
     client = TestClient(app)
-    r = client.post("/import/liked-songs", params={"provider_user_id": "u3"})
+    client.cookies.set("aion_session", _raw3)
+    r = client.post("/import/liked-songs")
     assert r.status_code == 429, r.text
     assert r.headers.get("retry-after") == "2"
 
@@ -227,8 +248,14 @@ def test_sensitive_log_filter_redacts_oauth_secrets(caplog):
 def test_endpoint_refreshes_token_on_401_and_retries(session, monkeypatch):
     from app.providers.base.errors import ProviderAuthenticationError
 
+    from app.models import Session as _SessionModel
+    from datetime import timedelta, timezone as _tz
+    _raw4 = "test-session-token-4"
+    _sess4 = _SessionModel(token_hash=hashlib.sha256(_raw4.encode()).hexdigest(), expires_at=datetime.now(_tz.utc)+timedelta(days=30))
+    session.add(_sess4); session.flush()
     acct = MusicAccount(
         provider="spotify", provider_user_id="u-refresh", display_name="URefresh", is_active=True,
+        session_id=_sess4.id,
     )
     session.add(acct)
     session.flush()
@@ -268,7 +295,8 @@ def test_endpoint_refreshes_token_on_401_and_retries(session, monkeypatch):
     monkeypatch.setattr("app.api.oauth.refresh_tokens", _good_refresh)
 
     client = TestClient(app)
-    r = client.post("/import/liked-songs", params={"provider_user_id": "u-refresh"})
+    client.cookies.set("aion_session", _raw4)
+    r = client.post("/import/liked-songs")
     assert r.status_code == 200, r.text
     assert _FailingThenGoodProvider.calls == 2
 
@@ -280,8 +308,14 @@ def test_endpoint_refreshes_token_on_401_and_retries(session, monkeypatch):
 def test_endpoint_reauth_when_no_refresh_token(session, monkeypatch):
     from app.providers.base.errors import ProviderAuthenticationError
 
+    from app.models import Session as _SessionModel
+    from datetime import timedelta, timezone as _tz
+    _raw5 = "test-session-token-5"
+    _sess5 = _SessionModel(token_hash=hashlib.sha256(_raw5.encode()).hexdigest(), expires_at=datetime.now(_tz.utc)+timedelta(days=30))
+    session.add(_sess5); session.flush()
     acct = MusicAccount(
         provider="spotify", provider_user_id="u-norefresh", display_name="UNorefresh", is_active=True,
+        session_id=_sess5.id,
     )
     session.add(acct)
     session.flush()
@@ -304,6 +338,7 @@ def test_endpoint_reauth_when_no_refresh_token(session, monkeypatch):
     monkeypatch.setattr("app.api.SpotifyProvider", lambda *a, **k: _BadProvider())
 
     client = TestClient(app)
-    r = client.post("/import/liked-songs", params={"provider_user_id": "u-norefresh"})
+    client.cookies.set("aion_session", _raw5)
+    r = client.post("/import/liked-songs")
     assert r.status_code == 401, r.text
     assert "Reconnect Spotify" in r.text

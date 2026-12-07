@@ -107,10 +107,17 @@ class ProviderTrack(TimestampMixin, Base):
 
     __tablename__ = "provider_tracks"
     __table_args__ = (
+        # ProviderTrack is the user-specific library membership row, while
+        # Track holds shared canonical metadata. The same provider track may
+        # therefore appear once per session, but only once within a session.
         UniqueConstraint(
-            "provider", "provider_track_id", name="uq_provider_track"
+            "session_id",
+            "provider",
+            "provider_track_id",
+            name="uq_provider_track_session",
         ),
         Index("ix_provider_tracks_track", "track_id"),
+        Index("ix_provider_tracks_session", "session_id"),
         Index("ix_provider_tracks_artist", "artist_display"),
         Index("ix_provider_tracks_album", "album_name"),
         Index("ix_provider_tracks_saved_at", "saved_at"),
@@ -119,6 +126,11 @@ class ProviderTrack(TimestampMixin, Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     track_id: Mapped[int] = mapped_column(
         ForeignKey("tracks.id", ondelete="CASCADE"), nullable=False
+    )
+    # NULL means legacy/unclaimed data. The explicit legacy claim procedure
+    # assigns it to the original AION session; it is never auto-assigned.
+    session_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("sessions.id", ondelete="CASCADE"), nullable=True
     )
     provider: Mapped[str] = mapped_column(String(64), nullable=False)
     provider_track_id: Mapped[str] = mapped_column(String(128), nullable=False)
@@ -145,6 +157,9 @@ class ProviderTrack(TimestampMixin, Base):
     )
 
     track: Mapped[Track] = relationship(back_populates="provider_occurrences")
+    session: Mapped[Optional["Session"]] = relationship(
+        back_populates="library_entries"
+    )
 
 
 class TrackAttribute(TimestampMixin, Base):
@@ -200,9 +215,41 @@ class MusicAccount(TimestampMixin, Base):
     provider_user_id: Mapped[str] = mapped_column(String(128), nullable=False)
     display_name: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    session_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("sessions.id", ondelete="CASCADE"), nullable=True
+    )
 
     tokens: Mapped[list["OAuthToken"]] = relationship(
         back_populates="account", cascade="all, delete-orphan"
+    )
+    session: Mapped[Optional["Session"]] = relationship(
+        back_populates="music_account"
+    )
+
+class Session(TimestampMixin, Base):
+    """An anonymous browser session for multi-user isolation.
+
+    Each browser session gets a cryptographically secure random token.
+    Only a hash of this token is stored in the database.
+    The raw token is held only in the HttpOnly Secure cookie.
+    """
+
+    __tablename__ = "sessions"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_session_token_hash"),
+        Index("ix_sessions_created", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    token_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    music_account: Mapped[Optional["MusicAccount"]] = relationship(
+        back_populates="session", cascade="all, delete-orphan",
+        foreign_keys="MusicAccount.session_id"
+    )
+    library_entries: Mapped[list["ProviderTrack"]] = relationship(
+        back_populates="session"
     )
 
 
@@ -230,6 +277,61 @@ class OAuthToken(TimestampMixin, Base):
     )
 
     account: Mapped[MusicAccount] = relationship(back_populates="tokens")
+
+
+class LegacyClaim(TimestampMixin, Base):
+    """A one-time, explicit ownership claim for pre-session AION data.
+
+    The raw token is printed once by the local ``claim-token`` CLI and is
+    never stored. Only its SHA-256 hash is persisted. A claim expires and can
+    be consumed exactly once.
+    """
+
+    __tablename__ = "legacy_claims"
+    __table_args__ = (
+        UniqueConstraint("token_hash", name="uq_legacy_claim_token_hash"),
+        Index("ix_legacy_claims_expires", "expires_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    token_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    used_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    claimed_by_session_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("sessions.id", ondelete="SET NULL"), nullable=True
+    )
+
+
+class OAuthAttempt(TimestampMixin, Base):
+    """A single OAuth attempt, bound to a browser session.
+
+    Used for the Spotify Authorization Code with PKCE flow. Each attempt
+    is cryptographically bound to the session that initiated it, so that
+    the callback can only consummate the attempt it originated.
+
+    States are one-time-use and expire after 10 minutes.
+    """
+
+    __tablename__ = "oauth_attempts"
+    __table_args__ = (
+        UniqueConstraint("state", name="uq_oauth_attempt_state"),
+        Index("ix_oauth_attempts_session", "session_id"),
+        Index("ix_oauth_attempts_expires", "expires_at"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    state: Mapped[str] = mapped_column(String(255), nullable=False)
+    code_verifier: Mapped[str] = mapped_column(String(255), nullable=False)
+    session_id: Mapped[int] = mapped_column(
+        ForeignKey("sessions.id", ondelete="CASCADE"), nullable=False
+    )
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
 
 
 class Playlist(TimestampMixin, Base):
@@ -355,6 +457,9 @@ class SavedFlow(TimestampMixin, Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    session_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("sessions.id", ondelete="CASCADE"), nullable=True
+    )
 
     # Generation parameters (for reproducibility)
     start_track_id: Mapped[Optional[int]] = mapped_column(
@@ -458,6 +563,9 @@ class PlaylistDraft(TimestampMixin, Base):
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="draft")
+    session_id: Mapped[Optional[int]] = mapped_column(
+        ForeignKey("sessions.id", ondelete="CASCADE"), nullable=True
+    )
 
     tracks: Mapped[list["PlaylistDraftTrack"]] = relationship(
         back_populates="draft", cascade="all, delete-orphan", order_by="PlaylistDraftTrack.position"

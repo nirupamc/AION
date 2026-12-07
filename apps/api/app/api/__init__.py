@@ -1,4 +1,11 @@
-"""FastAPI HTTP routes."""
+"""FastAPI HTTP routes.
+
+M0 multi-user/browser isolation:
+- Every route that accesses user data must receive a session via get_session.
+- The /status endpoint returns only the current session's connected accounts.
+- OAuth attempts are bound to the initiating session.
+- All data queries scope to the session's MusicAccount.
+"""
 
 from __future__ import annotations
 
@@ -7,12 +14,16 @@ import secrets
 import time
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.auth import state_store
+from app.auth.deps import SessionRecord, get_session
+from app.auth import upsert_account, upsert_token
+from app.auth.claim_store import ClaimError, claim_legacy
 from app.core.config import settings
 from app.db import get_db
 from app.models import (
@@ -23,6 +34,7 @@ from app.models import (
     ProviderTrack,
     Track,
     TrackIdentifier,
+    Session as DbSession,
 )
 from app.providers.base.errors import (
     ProviderAuthenticationError,
@@ -43,6 +55,8 @@ from app.api import flows as flows_routes
 from app.api import playlists as playlists_routes
 from app.api import enrichment as enrichment_routes
 
+from app.auth.deps import get_session as _get_session
+
 log = logging.getLogger(__name__)
 
 router = APIRouter()
@@ -52,43 +66,49 @@ router.include_router(playlists_routes.playlists_router)
 router.include_router(enrichment_routes.enrichment_router)
 
 
-@router.post("/smart-flow")
-def smart_flow(req: dict, db: Session = Depends(get_db)) -> dict:
-    from app.smart_flow.models import SmartFlowRequest
-    from app.smart_flow.service import generate_smart_flow
-
-    try:
-        parsed = SmartFlowRequest(**req)
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    # Validate shape
-    if parsed.energy_shape not in ["maintain","build","drop","wave","peak_middle","peak_end"]:
-        raise HTTPException(status_code=400, detail="invalid energy_shape")
-    return generate_smart_flow(db, parsed)
-
-
-@router.post("/smart-flow/preview")
-def smart_flow_preview(req: dict, db: Session = Depends(get_db)) -> dict:
-    from app.smart_flow.models import SmartFlowRequest
-    from app.smart_flow.service import generate_smart_flow
-
-    try:
-        parsed = SmartFlowRequest(**req)
-        # preview caps candidate pool
-        if parsed.target_track_count > 10:
-            parsed.target_track_count = 10
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=str(e)) from e
-    return generate_smart_flow(db, parsed)
-
-
 # ---- auth ----
 
+class LegacyClaimRequest(BaseModel):
+    token: str = Field(..., min_length=16, max_length=512)
+
+
+@router.post("/auth/claim/legacy")
+def claim_legacy_data(
+    req: LegacyClaimRequest,
+    session_record: SessionRecord = Depends(get_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """Consume a one-time legacy ownership token for this session.
+
+    Only rows with a NULL ``session_id`` are assigned. Anything already
+    owned by another session is never touched.
+    """
+    try:
+        counts = claim_legacy(
+            db, raw_token=req.token, session_id=session_record.id
+        )
+    except ClaimError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    log.info(
+        "legacy_claim completed session_id=%d accounts=%d provider_tracks=%d saved_flows=%d drafts=%d",
+        session_record.id,
+        counts["accounts"],
+        counts["provider_tracks"],
+        counts["saved_flows"],
+        counts["playlist_drafts"],
+    )
+    return {"status": "claimed", **counts}
+
+
 @router.get("/auth/spotify/login")
-def spotify_login() -> dict[str, str]:
-    state = secrets.token_urlsafe(24)
+def spotify_login(
+    session_record: SessionRecord = Depends(get_session),
+    db: Session = Depends(get_db),
+) -> dict[str, str]:
     verifier, challenge = oauth.make_pkce_pair()
-    state_store.put(state, verifier)
+    state = secrets.token_urlsafe(24)
+    state_store.put(db, state=state, code_verifier=verifier, session_id=session_record.id)
+    db.commit()
     return {
         "authorization_url": oauth.build_authorization_url(
             state=state, code_challenge=challenge
@@ -102,10 +122,12 @@ async def spotify_callback(
     code: str = Query(...),
     state: str = Query(...),
     db: Session = Depends(get_db),
-):
-    verifier = state_store.pop(state)
-    if not verifier:
+) -> Any:
+    result = state_store.pop(db, state)
+    if result is None:
         raise HTTPException(400, "invalid or expired state")
+    verifier, session_id = result
+
     try:
         token_payload = await oauth.exchange_code(code=code, code_verifier=verifier)
     except oauth.SpotifyOAuthError as e:
@@ -123,14 +145,16 @@ async def spotify_callback(
     finally:
         await provider.aclose()
 
-    from app.auth import upsert_account, upsert_token
-
-    account = upsert_account(
-        db,
-        provider=user.provider,
-        provider_user_id=user.provider_user_id,
-        display_name=user.display_name,
-    )
+    try:
+        account = upsert_account(
+            db,
+            provider=user.provider,
+            provider_user_id=user.provider_user_id,
+            display_name=user.display_name,
+            session_id=session_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
     upsert_token(
         db,
         account=account,
@@ -141,8 +165,8 @@ async def spotify_callback(
         expires_in=expires_in,
     )
     db.commit()
-    # Production returns directly to the configured frontend. Preserve the
-    # existing JSON response when FRONTEND_URL is unset for local/API use.
+
+    # Production returns directly to the configured frontend.
     frontend_url = settings.frontend_url.split(",", 1)[0].strip().rstrip("/")
     if frontend_url:
         return RedirectResponse(url=frontend_url, status_code=303)
@@ -178,16 +202,37 @@ async def _refresh_spotify_token(db: Session, account: MusicAccount, token: OAut
 # ---- status / counts ----
 
 @router.get("/status")
-def status(db: Session = Depends(get_db)) -> dict[str, Any]:
-    accounts = db.execute(select(MusicAccount)).scalars().all()
-    track_total = db.scalar(select(func.count(Track.id))) or 0
-    provider_tracks = db.scalar(select(func.count(ProviderTrack.id))) or 0
-    isrc_count = db.scalar(
-        select(func.count(TrackIdentifier.id)).where(
-            TrackIdentifier.identifier_type == "isrc"
+def status(
+    session_record: SessionRecord = Depends(get_session),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    accounts = db.execute(
+        select(MusicAccount).where(MusicAccount.session_id == session_record.id)
+    ).scalars().all()
+
+    session_track_ids = select(ProviderTrack.track_id).where(
+        ProviderTrack.session_id == session_record.id
+    ).distinct()
+    track_total = db.scalar(
+        select(func.count(Track.id)).where(Track.id.in_(session_track_ids))
+    ) or 0
+    provider_tracks = db.scalar(
+        select(func.count(ProviderTrack.id)).where(
+            ProviderTrack.session_id == session_record.id
         )
     ) or 0
-    playlists = db.scalar(select(func.count(Playlist.id))) or 0
+    isrc_count = db.scalar(
+        select(func.count(TrackIdentifier.id)).where(
+            TrackIdentifier.identifier_type == "isrc",
+            TrackIdentifier.track_id.in_(session_track_ids),
+        )
+    ) or 0
+    playlists = db.scalar(
+        select(func.count(Playlist.id)).join(
+            MusicAccount, Playlist.owner_music_account_id == MusicAccount.id
+        ).where(MusicAccount.session_id == session_record.id)
+    ) or 0
+
     return {
         "connected_accounts": [
             {
@@ -210,19 +255,21 @@ def status(db: Session = Depends(get_db)) -> dict[str, Any]:
 
 @router.post("/import/liked-songs")
 async def import_liked_songs(
-    provider_user_id: str = Query(...),
     max_pages: int | None = Query(None, ge=1, le=2000),
-    force: bool = Query(False, description="Skip the short-circuit check and always re-paginate Spotify."),
+    force: bool = Query(False),
+    session_record: SessionRecord = Depends(get_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
     account = db.execute(
         select(MusicAccount).where(
             MusicAccount.provider == "spotify",
-            MusicAccount.provider_user_id == provider_user_id,
+            MusicAccount.session_id == session_record.id,
         )
     ).scalar_one_or_none()
+
     if account is None:
-        raise HTTPException(404, "no connected spotify account for that user")
+        raise HTTPException(404, "no connected spotify account for this session")
+
     token = db.execute(
         select(OAuthToken).where(OAuthToken.account_id == account.id)
     ).scalar_one_or_none()
@@ -249,11 +296,15 @@ async def import_liked_songs(
             retry_after = exc.retry_after
             headers = {"Retry-After": str(int(retry_after or 1))} if retry_after else None
             raise HTTPException(
-                429, f"spotify rate limited: {exc.message}", headers=headers,
+                429, f"spotify rate limited: {exc.message}", headers=headers
             ) from exc
 
-        local_total = count_local_provider_tracks(db, provider="spotify")
-        local_latest_saved_at = latest_local_saved_at(db, provider="spotify")
+        local_total = count_local_provider_tracks(
+            db, provider="spotify", session_id=session_record.id
+        )
+        local_latest_saved_at = latest_local_saved_at(
+            db, provider="spotify", session_id=session_record.id
+        )
 
         if (
             not force
@@ -267,9 +318,8 @@ async def import_liked_songs(
                 short_circuited=True,
             )
             log.info(
-                "import_liked_songs short_circuited provider_user_id=%s "
-                "local_total=%d remote_total=%d duration_ms=%.1f",
-                provider_user_id, local_total, remote_total,
+                "import_liked_songs short_circuited local_total=%d remote_total=%d elapsed_ms=%.1f",
+                local_total, remote_total,
                 (time.monotonic() - started) * 1000,
             )
             return stats.as_dict()
@@ -304,17 +354,18 @@ async def import_liked_songs(
             retry_after = exc.retry_after
             headers = {"Retry-After": str(int(retry_after or 1))} if retry_after else None
             raise HTTPException(
-                429, f"spotify rate limited: {exc.message}", headers=headers,
+                429, f"spotify rate limited: {exc.message}", headers=headers
             ) from exc
 
-        stats = import_provider_tracks(db, items)
+        stats = import_provider_tracks(
+            db, items, session_id=session_record.id
+        )
         stats.pages_fetched = pages_fetched
         stats.remote_total = remote_total
         stats.local_total = local_total
         log.info(
-            "import_liked_songs completed provider_user_id=%s fetched=%d "
-            "created=%d existing=%d pages=%d duration_ms=%.1f",
-            provider_user_id, stats.fetched, stats.provider_tracks_created,
+            "import_liked_songs completed fetched=%d created=%d existing=%d pages=%d elapsed_ms=%.1f",
+            stats.fetched, stats.provider_tracks_created,
             stats.provider_tracks_existing, stats.pages_fetched,
             (time.monotonic() - started) * 1000,
         )
@@ -324,13 +375,7 @@ async def import_liked_songs(
 
 
 def _saved_at_equals(a: Any, b: Any) -> bool:
-    """Compare two saved_at values, tolerating timezone / naive mismatches.
-
-    SQLite stores DateTime(timezone=True) as ISO strings without timezone
-    info, so values coming back from func.max() are naive datetimes while
-    the live API value is an aware datetime. Normalize both to naive UTC
-    and compare.
-    """
+    """Compare two saved_at values, tolerating timezone / naive mismatches."""
     if a is None and b is None:
         return True
     if a is None or b is None:
@@ -371,21 +416,19 @@ def _to_iso(value: Any) -> Optional[str]:
 
 @router.post("/probe/playlist")
 async def probe_create_playlist(
-    provider_user_id: str = Query(...),
+    session_record: SessionRecord = Depends(get_session),
     db: Session = Depends(get_db),
 ) -> dict[str, Any]:
-    """Create a disposable test playlist and add a few tracks.
-
-    Intended ONLY for the M0 reality probe. Do not call from production code.
-    """
     account = db.execute(
         select(MusicAccount).where(
             MusicAccount.provider == "spotify",
-            MusicAccount.provider_user_id == provider_user_id,
+            MusicAccount.session_id == session_record.id,
         )
     ).scalar_one_or_none()
+
     if account is None:
-        raise HTTPException(404, "no connected spotify account for that user")
+        raise HTTPException(404, "no connected spotify account for this session")
+
     token = db.execute(
         select(OAuthToken).where(OAuthToken.account_id == account.id)
     ).scalar_one_or_none()
@@ -419,14 +462,17 @@ async def probe_create_playlist(
             retry_after = exc.retry_after
             headers = {"Retry-After": str(int(retry_after or 1))} if retry_after else None
             raise HTTPException(
-                429, f"spotify rate limited: {exc.message}", headers=headers,
+                429, f"spotify rate limited: {exc.message}", headers=headers
             ) from exc
 
         spotify_ids = [
             pid
             for (pid,) in db.execute(
                 select(ProviderTrack.provider_track_id)
-                .where(ProviderTrack.provider == "spotify")
+                .where(
+                    ProviderTrack.provider == "spotify",
+                    ProviderTrack.session_id == session_record.id,
+                )
                 .limit(3)
             ).all()
         ]
@@ -463,7 +509,7 @@ async def probe_create_playlist(
                 retry_after = exc.retry_after
                 headers = {"Retry-After": str(int(retry_after or 1))} if retry_after else None
                 raise HTTPException(
-                    429, f"spotify rate limited: {exc.message}", headers=headers,
+                    429, f"spotify rate limited: {exc.message}", headers=headers
                 ) from exc
     finally:
         await provider.aclose()
@@ -477,3 +523,6 @@ async def probe_create_playlist(
         "added_tracks": spotify_ids,
         "snapshot_id": snapshot,
     }
+
+
+

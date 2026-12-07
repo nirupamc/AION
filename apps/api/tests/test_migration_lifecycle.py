@@ -22,7 +22,7 @@ from alembic.config import Config
 API_DIR = Path(__file__).resolve().parents[1]
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
-NEW_TABLES = ("playlist_drafts", "playlist_draft_tracks", "playlist_draft_exports")
+NEW_TABLES = ("playlist_drafts", "playlist_draft_tracks", "playlist_draft_exports", "legacy_claims")
 FLOW_TABLES = ("saved_flows", "saved_flow_tracks", "flow_exports")
 
 
@@ -84,7 +84,7 @@ def _fake_upgrade(calls: list[str], *, error: Exception | None = None):
         conn = sqlite3.connect(db_path)
         try:
             conn.execute(
-                "UPDATE alembic_version SET version_num = '0005_manual_playlist_drafts'"
+                "UPDATE alembic_version SET version_num = '0010_session_library_membership'"
             )
             for table in (*NEW_TABLES, *FLOW_TABLES):
                 conn.execute(f'CREATE TABLE IF NOT EXISTS "{table}" (id INTEGER PRIMARY KEY)')
@@ -428,7 +428,7 @@ def test_steps_run_in_required_order(modal_app, tmp_path):
 
     assert order == ["reload", "upgrade", "commit"]
     assert result == backup_path
-    assert _revisions(db_path) == ["0005_manual_playlist_drafts"]
+    assert _revisions(db_path) == ["0010_session_library_membership"]
     assert set(NEW_TABLES) <= _tables(db_path)
     assert set(FLOW_TABLES) <= _tables(db_path)
 
@@ -525,7 +525,7 @@ def test_alembic_migrates_0004_to_0005_on_temporary_database(modal_app, tmp_path
 
     command.upgrade(_alembic_config(), "head")
 
-    assert _revisions(db_path) == ["0005_manual_playlist_drafts"]
+    assert _revisions(db_path) == ["0010_session_library_membership"]
     assert set(NEW_TABLES) <= _tables(db_path)
     assert set(FLOW_TABLES) <= _tables(db_path)
     assert db_path.parent == tmp_path
@@ -548,6 +548,6 @@ def test_sequence_succeeds_against_real_alembic(modal_app, tmp_path, monkeypatch
     )
 
     assert volume.calls == ["reload", "commit"]
-    assert _revisions(db_path) == ["0005_manual_playlist_drafts"]
+    assert _revisions(db_path) == ["0010_session_library_membership"]
     assert set(NEW_TABLES) <= _tables(db_path)
     assert _revisions(backup_path) == ["0004_saved_flows"]

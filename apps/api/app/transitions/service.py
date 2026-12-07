@@ -2,6 +2,7 @@
 from __future__ import annotations
 from typing import Any, Optional
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .features import load_transition_features
@@ -122,21 +123,41 @@ def score_transition(src: TransitionTrackFeatures, dst: TransitionTrackFeatures,
     }
 
 
-def get_best_next_tracks(session: Session, track_id: int, limit: int = 10, energy_intent: str = "maintain", bpm_tolerance: Optional[float] = None, exclude_track_ids: Optional[list[int]] = None) -> dict[str, Any]:
-    from app.models import Track
+def get_best_next_tracks(session: Session, track_id: int, limit: int = 10, energy_intent: str = "maintain", bpm_tolerance: Optional[float] = None, exclude_track_ids: Optional[list[int]] = None, session_id: Optional[int] = None) -> dict[str, Any]:
+    from app.models import Track, ProviderTrack
     base = session.get(Track, track_id)
     if base is None:
         raise ValueError("track not found")
+    if session_id is not None:
+        owned = session.execute(
+            select(ProviderTrack.id).where(
+                ProviderTrack.track_id == track_id,
+                ProviderTrack.session_id == session_id,
+            ).limit(1)
+        ).first()
+        if owned is None:
+            raise ValueError("track not found")
     # Load source features
     src_map = load_transition_features(session, [track_id])
     src = src_map.get(track_id)
     if src is None:
         raise ValueError("source track not found")
 
-    # Candidate pool: all enriched tracks with at least tempo or harmonic/energy
+    # Candidate pool: enriched tracks in this session's library.
     from sqlalchemy import select
     from app.models import TrackAttribute
-    candidate_ids = session.execute(select(TrackAttribute.track_id).where(TrackAttribute.attribute_type.in_(["tempo_bpm","musical_key","energy"])).distinct()).scalars().all()
+    candidate_stmt = select(TrackAttribute.track_id).where(
+        TrackAttribute.attribute_type.in_(["tempo_bpm", "musical_key", "energy"])
+    )
+    if session_id is not None:
+        candidate_stmt = candidate_stmt.where(
+            TrackAttribute.track_id.in_(
+                select(ProviderTrack.track_id).where(
+                    ProviderTrack.session_id == session_id
+                )
+            )
+        )
+    candidate_ids = session.execute(candidate_stmt.distinct()).scalars().all()
     candidate_ids = [cid for cid in candidate_ids if cid != track_id]
     if exclude_track_ids:
         exclude_set = set(exclude_track_ids)
@@ -179,10 +200,12 @@ def get_best_next_tracks(session: Session, track_id: int, limit: int = 10, energ
 
     recommendations=[]
     # Need track metadata for response
-    from app.models import ProviderTrack
     for cid, dst, res in scored[:limit]:
         # fetch provider title/artist for display
-        pt = session.execute(select(ProviderTrack).where(ProviderTrack.track_id==cid).limit(1)).scalars().first()
+        pt_stmt = select(ProviderTrack).where(ProviderTrack.track_id == cid)
+        if session_id is not None:
+            pt_stmt = pt_stmt.where(ProviderTrack.session_id == session_id)
+        pt = session.execute(pt_stmt.limit(1)).scalars().first()
         title = pt.raw_title if pt else None
         artist = pt.artist_display if pt else None
         recommendations.append({
@@ -204,7 +227,10 @@ def get_best_next_tracks(session: Session, track_id: int, limit: int = 10, energ
         })
 
     # include source track info
-    src_pt = session.execute(select(ProviderTrack).where(ProviderTrack.track_id==track_id).limit(1)).scalars().first()
+    src_pt_stmt = select(ProviderTrack).where(ProviderTrack.track_id == track_id)
+    if session_id is not None:
+        src_pt_stmt = src_pt_stmt.where(ProviderTrack.session_id == session_id)
+    src_pt = session.execute(src_pt_stmt.limit(1)).scalars().first()
     source_info = {
         "track_id": track_id,
         "title": src_pt.raw_title if src_pt else None,
@@ -222,10 +248,22 @@ def get_best_next_tracks(session: Session, track_id: int, limit: int = 10, energ
         "recommendations": recommendations,
     }
 
-def get_pair_transition(session: Session, track_id_a: int, track_id_b: int, energy_intent: str = "maintain") -> dict[str, Any]:
-    from app.models import Track
+def get_pair_transition(session: Session, track_id_a: int, track_id_b: int, energy_intent: str = "maintain", session_id: Optional[int] = None) -> dict[str, Any]:
+    from app.models import Track, ProviderTrack
     if session.get(Track, track_id_a) is None or session.get(Track, track_id_b) is None:
         raise ValueError("track not found")
+    if session_id is not None:
+        owned_track_ids = {
+            tid
+            for (tid,) in session.execute(
+                select(ProviderTrack.track_id).where(
+                    ProviderTrack.track_id.in_([track_id_a, track_id_b]),
+                    ProviderTrack.session_id == session_id,
+                ).distinct()
+            ).all()
+        }
+        if {track_id_a, track_id_b} - owned_track_ids:
+            raise ValueError("track not found")
     m = load_transition_features(session, [track_id_a, track_id_b])
     src = m.get(track_id_a)
     dst = m.get(track_id_b)

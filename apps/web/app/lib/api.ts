@@ -172,7 +172,7 @@ export async function fetchTrackDetail(trackId: number): Promise<TrackDetailResp
 }
 
 export async function fetchStatus(): Promise<StatusResponse> {
-  const res = await fetch("/api/status");
+  const res = await fetch("/api/status", { credentials: "include" });
   if (!res.ok) throw new Error(`Status request failed: ${res.status}`);
   return (await res.json()) as StatusResponse;
 }
@@ -475,7 +475,7 @@ export interface SpotifyExportResult {
 }
 
 export async function fetchSavedFlows(): Promise<{ flows: SavedFlowSummary[]; count: number }> {
-  const res = await fetch("/api/flows");
+  const res = await fetch("/api/flows", { credentials: "include" });
   if (!res.ok) throw new Error(`Flows request failed: ${res.status}`);
   return (await res.json()) as { flows: SavedFlowSummary[]; count: number };
 }
@@ -494,6 +494,7 @@ export async function saveFlow(params: {
 }): Promise<{ id: number; name: string; track_count: number; created_at: string | null }> {
   const res = await fetch("/api/flows", {
     method: "POST",
+    credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
   });
@@ -502,7 +503,10 @@ export async function saveFlow(params: {
 }
 
 export async function deleteSavedFlow(id: number): Promise<void> {
-  const res = await fetch(`/api/flows/${id}`, { method: "DELETE" });
+  const res = await fetch(`/api/flows/${id}`, {
+    method: "DELETE",
+    credentials: "include",
+  });
   if (!res.ok) throw new Error(`Delete flow failed: ${res.status}`);
 }
 
@@ -512,6 +516,7 @@ export async function exportToSpotify(
 ): Promise<SpotifyExportResult> {
   const res = await fetch(`/api/flows/${flowId}/export/spotify`, {
     method: "POST",
+    credentials: "include",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(params),
   });

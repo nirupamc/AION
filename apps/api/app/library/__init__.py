@@ -114,6 +114,10 @@ class ListParams:
     camelot: Optional[str] = None
     mood: Optional[str] = None
     vibe: Optional[str] = None
+    # When set, every query is restricted to this session's library
+    # membership (ProviderTrack.session_id). Legacy NULL rows are not
+    # visible to any session until explicitly claimed.
+    session_id: Optional[int] = None
 
 
 # ---- parsing helpers (graceful fallbacks) ----
@@ -232,6 +236,8 @@ def _serialize(
 # ---- query building ----
 
 def _apply_filters(stmt, *, params: ListParams):
+    if params.session_id is not None:
+        stmt = stmt.where(ProviderTrack.session_id == params.session_id)
     if params.provider:
         stmt = stmt.where(ProviderTrack.provider == params.provider)
     if params.search:
@@ -410,16 +416,26 @@ def list_tracks(session: Session, *, params: ListParams) -> TracksPage:
     )
 
 
-def library_summary(session: Session) -> dict[str, Any]:
+def library_summary(
+    session: Session, *, session_id: Optional[int] = None
+) -> dict[str, Any]:
     """Trustworthy, non-technical counts derived purely from real data.
 
-    ISRC counts are computed at the provider-occurrence level so they stay
-    consistent with the ``has_isrc`` filter on ``/tracks``: a provider track is
-    counted as having an ISRC when its canonical Track carries an isrc
-    identifier.
+    When ``session_id`` is provided every count is restricted to that
+    session's library membership. ISRC counts are computed at the
+    provider-occurrence level so they stay consistent with the ``has_isrc``
+    filter on ``/tracks``.
     """
-    canonical = session.scalar(select(func.count(Track.id))) or 0
-    occurrences = session.scalar(select(func.count(ProviderTrack.id))) or 0
+    def _scoped(stmt):
+        if session_id is not None:
+            return stmt.where(ProviderTrack.session_id == session_id)
+        return stmt
+
+    canonical = (
+        session.scalar(_scoped(select(func.count(func.distinct(ProviderTrack.track_id)))))
+        or 0
+    )
+    occurrences = session.scalar(_scoped(select(func.count(ProviderTrack.id)))) or 0
 
     isrc_track_ids = (
         select(TrackIdentifier.track_id)
@@ -428,17 +444,21 @@ def library_summary(session: Session) -> dict[str, Any]:
     )
     with_isrc = (
         session.scalar(
-            select(func.count(ProviderTrack.id)).where(
-                ProviderTrack.track_id.in_(isrc_track_ids)
+            _scoped(
+                select(func.count(ProviderTrack.id)).where(
+                    ProviderTrack.track_id.in_(isrc_track_ids)
+                )
             )
         )
         or 0
     )
 
-    # Per-provider occurrence counts (current reality: spotify only).
+    # Per-provider occurrence counts.
     provider_rows = session.execute(
-        select(ProviderTrack.provider, func.count(ProviderTrack.id))
-        .group_by(ProviderTrack.provider)
+        _scoped(
+            select(ProviderTrack.provider, func.count(ProviderTrack.id))
+            .group_by(ProviderTrack.provider)
+        )
     ).all()
     providers = [
         {"provider": p, "occurrences": c} for p, c in provider_rows
@@ -453,18 +473,32 @@ def library_summary(session: Session) -> dict[str, Any]:
     }
 
 
-def track_detail(session: Session, *, track_id: int) -> dict[str, Any]:
+def _require_session_track(session: Session, track_id: int, session_id: Optional[int]) -> None:
+    """Raise ValueError unless the track belongs to this session."""
+    if session_id is None:
+        return
+    exists = session.execute(
+        select(ProviderTrack.id).where(
+            ProviderTrack.track_id == track_id,
+            ProviderTrack.session_id == session_id,
+        ).limit(1)
+    ).first()
+    if exists is None:
+        raise ValueError("track not found")
+
+
+def track_detail(
+    session: Session, *, track_id: int, session_id: Optional[int] = None
+) -> dict[str, Any]:
     track = session.get(Track, track_id)
     if track is None:
         raise ValueError("track not found")
+    _require_session_track(session, track_id, session_id)
 
-    pts = (
-        session.execute(
-            select(ProviderTrack).where(ProviderTrack.track_id == track_id)
-        )
-        .scalars()
-        .all()
-    )
+    pt_stmt = select(ProviderTrack).where(ProviderTrack.track_id == track_id)
+    if session_id is not None:
+        pt_stmt = pt_stmt.where(ProviderTrack.session_id == session_id)
+    pts = session.execute(pt_stmt).scalars().all()
     identifiers = (
         session.execute(
             select(TrackIdentifier).where(TrackIdentifier.track_id == track_id)
@@ -796,11 +830,19 @@ def _bpm_for_track(session: Session, track_id: int) -> Optional[float]:
         return None
 
 
-def track_compatibility(session: Session, *, track_id: int, other_track_id: int) -> dict[str, Any]:
+def track_compatibility(
+    session: Session,
+    *,
+    track_id: int,
+    other_track_id: int,
+    session_id: Optional[int] = None,
+) -> dict[str, Any]:
     track = session.get(Track, track_id)
     other = session.get(Track, other_track_id)
     if track is None or other is None:
         raise ValueError("track not found")
+    _require_session_track(session, track_id, session_id)
+    _require_session_track(session, other_track_id, session_id)
     attrs = musical_attributes_for(session, [track_id, other_track_id])
     a = attrs.get(track_id, {})
     b = attrs.get(other_track_id, {})
@@ -827,14 +869,30 @@ def track_compatibility(session: Session, *, track_id: int, other_track_id: int)
     }
 
 
-def compatible_tracks(session: Session, *, track_id: int, limit: int = 10) -> list[dict[str, Any]]:
+def compatible_tracks(
+    session: Session,
+    *,
+    track_id: int,
+    limit: int = 10,
+    session_id: Optional[int] = None,
+) -> list[dict[str, Any]]:
     base = session.get(Track, track_id)
     if base is None:
         raise ValueError("track not found")
-    # Candidate pool: all tracks with musical_key
-    candidate_ids = session.execute(
-        select(TrackAttribute.track_id).where(TrackAttribute.attribute_type == "musical_key").distinct()
-    ).scalars().all()
+    _require_session_track(session, track_id, session_id)
+    # Candidate pool: tracks in this session with a musical_key
+    candidate_stmt = select(TrackAttribute.track_id).where(
+        TrackAttribute.attribute_type == "musical_key"
+    )
+    if session_id is not None:
+        candidate_stmt = candidate_stmt.where(
+            TrackAttribute.track_id.in_(
+                select(ProviderTrack.track_id).where(
+                    ProviderTrack.session_id == session_id
+                )
+            )
+        )
+    candidate_ids = session.execute(candidate_stmt.distinct()).scalars().all()
     candidate_ids = [cid for cid in candidate_ids if cid != track_id]
     if not candidate_ids:
         return []
@@ -842,7 +900,12 @@ def compatible_tracks(session: Session, *, track_id: int, limit: int = 10) -> li
     candidate_ids = candidate_ids[:500]
     results = []
     for cid in candidate_ids:
-        comp = track_compatibility(session, track_id=track_id, other_track_id=cid)
+        comp = track_compatibility(
+            session,
+            track_id=track_id,
+            other_track_id=cid,
+            session_id=session_id,
+        )
         if comp["score"] > 0:
             results.append(comp)
     # Sort by score desc, then by track_id for stability

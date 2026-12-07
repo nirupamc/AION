@@ -1,42 +1,64 @@
-"""Tiny in-memory store for OAuth state during the auth-code callback.
+"""Persistent OAuth state store bound to AION browser sessions.
 
-A real deployment would use Redis or a signed cookie. For M0 we keep it dead
-simple: state -> (code_verifier, created_at). The store auto-expires entries
-older than 10 minutes.
+Each OAuth attempt is persisted in the database and associated with the
+initiating session, so the callback can consume it exactly once without
+depending on a browser cookie.
 """
 
 from __future__ import annotations
 
-import threading
-import time
-from typing import Optional
+import secrets
+from datetime import datetime, timedelta, timezone
+from typing import Optional, Tuple
 
-_TTL_SECONDS = 600
-_store: dict[str, tuple[str, float]] = {}
-_lock = threading.Lock()
+from sqlalchemy import select
+from sqlalchemy.orm import Session as DbSession
 
+from app.models import OAuthAttempt
 
-def put(state: str, code_verifier: str) -> None:
-    with _lock:
-        _purge_locked()
-        _store[state] = (code_verifier, time.time())
+OAUTH_STATE_TTL_MINUTES = 10
 
 
-def pop(state: str) -> Optional[str]:
-    with _lock:
-        _purge_locked()
-        v = _store.pop(state, None)
-    return v[0] if v else None
+def make_state() -> str:
+    return secrets.token_urlsafe(24)
 
 
-def _purge_locked() -> None:
-    now = time.time()
-    expired = [k for k, (_, ts) in _store.items() if now - ts > _TTL_SECONDS]
-    for k in expired:
-        _store.pop(k, None)
+def put(db: DbSession, *, state: str, code_verifier: str, session_id: int) -> OAuthAttempt:
+    """Persist an OAuth attempt bound to a session."""
+    attempt = OAuthAttempt(
+        state=state,
+        code_verifier=code_verifier,
+        session_id=session_id,
+        expires_at=datetime.now(timezone.utc) + timedelta(minutes=OAUTH_STATE_TTL_MINUTES),
+    )
+    db.add(attempt)
+    db.flush()
+    return attempt
 
 
-def size() -> int:
-    with _lock:
-        _purge_locked()
-        return len(_store)
+def pop(db: DbSession, state: str) -> Optional[Tuple[str, int]]:
+    """Retrieve and consume an OAuth attempt exactly once.
+
+    Returns (code_verifier, session_id) if found and valid, else None.
+    Expired attempts are removed and treated as invalid.
+    """
+    attempt = db.execute(
+        select(OAuthAttempt).where(OAuthAttempt.state == state)
+    ).scalar_one_or_none()
+
+    if attempt is None:
+        return None
+
+    expires_at = attempt.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at < datetime.now(timezone.utc):
+        db.delete(attempt)
+        db.flush()
+        return None
+
+    verifier = attempt.code_verifier
+    session_id = attempt.session_id
+    db.delete(attempt)
+    db.flush()
+    return verifier, session_id
